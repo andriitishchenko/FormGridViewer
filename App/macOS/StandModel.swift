@@ -376,6 +376,7 @@ final class StandModel {
         self.recording = nil
         guard let span = TakeSpan.between(recording.startNs, pressedNs, longestNs: Int64(recording.longest * 1_000_000_000)) else {
             hub.endTake(recording.id)
+            savedShot = nil
             message = "Take not saved: Live View showed the same moment at the start and at the end"
             NSSound.beep()
             return nil
