@@ -56,15 +56,20 @@ public enum ControlSocket {
         }
     }
 
+    /// Whether an app listens there.
+    public static func isOpen(_ url: URL) throws -> Bool {
+        let socket = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(socket) }
+        return try with(url, { connect(socket, $0, $1) }) == 0
+    }
+
     /// The app's side.
     public final class Listener: Sendable {
         private let socket: Int32
 
         /// Fails when another copy of the app listens there.
         public init(at url: URL, call: @escaping MCPServer.Caller) throws {
-            let probe = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-            defer { close(probe) }
-            if try ControlSocket.with(url, { connect(probe, $0, $1) }) == 0 { throw AgentError("Another copy of FormGrid is open: agents reach that one.") }
+            if try ControlSocket.isOpen(url) { throw AgentError("Another copy of FormGrid is open: agents reach that one.") }
             unlink(url.path)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             let socket = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)

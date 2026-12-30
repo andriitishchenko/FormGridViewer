@@ -105,6 +105,20 @@ public enum TakeSpan {
     }
 }
 
+/// Leaves out the second press of a remote that bounces.
+public struct PressFilter: Sendable {
+    private var lastNs: Int64?
+
+    public init() {}
+
+    /// False for a press that belongs to the last accepted one.
+    public mutating func accepts(at now: Int64) -> Bool {
+        if let lastNs, now - lastNs < TakeSpan.shortestNs { return false }
+        lastNs = now
+        return true
+    }
+}
+
 /// Which moment a trigger press refers to (FR-9).
 public enum TriggerMode: String, Codable, CaseIterable, Sendable {
     /// The action the athlete sees on the delayed monitor right now.

@@ -236,26 +236,27 @@ final class AgentHost {
 
     private func startTake() async throws -> ToolResult {
         guard stand.recording == nil else { throw AgentError("A take is being recorded already") }
-        stand.trigger()
+        let saving = stand.startOrStop()
         if stand.recording != nil { return ToolResult(text: "Recording. It ends by itself after \(stand.longestSeconds.formatted()) s.") }
-        return try await saved()
+        return try await saved(saving)
     }
 
     private func stopTake() async throws -> ToolResult {
         guard let recording = stand.recording else { throw AgentError("No take is being recorded") }
-        // Presses right after the start do not count.
+        // Right after the start a take cannot end yet.
         while stand.recording?.id == recording.id {
-            stand.trigger()
+            let saving = stand.startOrStop()
+            if stand.recording?.id != recording.id { return try await saved(saving) }
             try await Task.sleep(for: .milliseconds(50))
         }
-        return try await saved()
+        throw AgentError("The take has ended already. list_takes shows whether it was saved.")
     }
 
-    /// Waits for the take that is being saved.
-    private func saved() async throws -> ToolResult {
-        while stand.pendingShots > 0 { try await Task.sleep(for: .milliseconds(50)) }
-        guard let shot = stand.savedShot else { throw AgentError(stand.message ?? "The take was not saved") }
-        return json(.compact(["take": .string(shot.name), "message": stand.message.map { .string($0) }]))
+    /// Waits for exactly this take: others may start or be saved at the same time.
+    private func saved(_ saving: Task<StandModel.SavedTake, any Error>?) async throws -> ToolResult {
+        guard let saving else { throw AgentError(stand.message ?? "The take was not saved") }
+        let take = try await saving.value
+        return json(["take": .string(take.shot.name), "message": .string(take.message)])
     }
 
     private func folder(_ arguments: JSONValue) throws -> ShotFolder {

@@ -379,6 +379,25 @@ private func ring(seconds: Int64, frames count: Int) -> FrameRing {
         #expect(line.measurements(calibration: nil)[0].unit == "px")
     }
 
+    @Test func isFoundAnywhereAlongItsLines() {
+        let line = OverlayItem(kind: .line, points: [point(0, 0), point(100, 100)])
+        #expect(line.isNear(point(50, 52), reach: 5))
+        #expect(line.isNear(point(102, 101), reach: 5))
+        #expect(!line.isNear(point(50, 70), reach: 5))
+        // On the same straight line, but behind the end.
+        #expect(!line.isNear(point(120, 120), reach: 5))
+        let angle = OverlayItem(kind: .angle, points: [point(100, 0), point(0, 0), point(0, 100)])
+        #expect(angle.isNear(point(50, 2), reach: 5) && angle.isNear(point(2, 50), reach: 5))
+        // Nothing is drawn between the outer ends.
+        #expect(!angle.isNear(point(50, 50), reach: 5))
+        #expect(OverlayItem(kind: .horizontal, points: [point(0, 30)]).isNear(point(900, 32), reach: 5))
+        #expect(OverlayItem(kind: .vertical, points: [point(30, 0)]).isNear(point(32, 900), reach: 5))
+        let marker = OverlayItem(kind: .marker, points: [point(10, 10)])
+        #expect(marker.isNear(point(12, 10), reach: 5) && !marker.isNear(point(30, 10), reach: 5))
+        #expect(OverlayItem(kind: .line, points: [point(5, 5), point(5, 5)]).isNear(point(6, 5), reach: 5))
+        #expect(!OverlayItem(kind: .horizontal, points: []).isNear(point(0, 0), reach: 5))
+    }
+
     @Test func degenerateInputHasNoMeasurement() {
         let same = OverlayItem(kind: .angle, points: [point(0, 0), point(0, 0), point(1, 1)])
         #expect(same.measurements(calibration: nil).isEmpty)
@@ -398,6 +417,35 @@ private func ring(seconds: Int64, frames count: Int) -> FrameRing {
         #expect(try folder.overlays() == document)
         #expect(document.csv().contains("cam_1,\(item.id.uuidString),line,5.000,px,0.000 0.000;3.000 4.000"))
     }
+}
+
+@Test func bouncingPressCountsOnce() {
+    var presses = PressFilter()
+    let times: [Int64] = [0, 100, 299, 300, 450, 2000, 2100, 2301]
+    #expect(times.filter { presses.accepts(at: $0 * 1_000_000) } == [0, 300, 2000, 2301])
+}
+
+@Test func damagedTakeIsRefused() throws {
+    let folder = ShotFolder(url: FileManager.default.temporaryDirectory.appending(path: "formgrid-\(UUID().uuidString)"))
+    try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder.url) }
+    func tracks(cameras: Int = 1, trigger: Int64 = 0, times: [Int64]) throws -> [CameraTrack] {
+        let camera = ShotManifest.Camera(camID: "cam_1", deviceName: "", file: "cam_1.mov", width: 1, height: 1,
+                                         firstFrameNs: 0, clockOffsetNs: nil, clockRoundTripNs: nil)
+        let manifest = ShotManifest(createdAt: Date(), triggerNs: trigger, preSeconds: 0, postSeconds: 1,
+                                    cameras: Array(repeating: camera, count: cameras))
+        try folder.write(manifest: manifest, records: times.map { FrameRecord(camID: "cam_1", frame: frame(0, at: $0)) })
+        return try folder.tracks(manifest: manifest)
+    }
+    #expect(try tracks(trigger: 5, times: [5, 20]).map(\.timesNs) == [[0, 15]])
+    #expect(throws: (any Error).self) { try tracks(cameras: 2, times: [0]) }
+    #expect(throws: (any Error).self) { try tracks(trigger: -10, times: [0, .max]) }
+    #expect(throws: (any Error).self) { try tracks(trigger: .min, times: [0]) }
+    // The most distant times that are accepted.
+    let edge = Int64.max / 16
+    let track = try #require(try tracks(trigger: -edge, times: [-edge, edge]).first)
+    _ = track.span(alignment: CameraAlignment(msOffset: -1e300))
+    _ = track.fileTimeNs(ofFrame: track.frameIndex(at: 0, alignment: CameraAlignment(msOffset: 1e300)))
 }
 
 @Test func triggerModesPickDifferentMoments() {

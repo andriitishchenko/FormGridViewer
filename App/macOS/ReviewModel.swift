@@ -262,9 +262,7 @@ final class ReviewModel {
         if activeCamID != camera.id { draft = [] }
         activeCamID = camera.id
         guard tool != .select else {
-            selectedItem = overlay(camera.id).items.last { item in
-                item.points.contains { $0.distance(to: point) < reach } || item.isLine(near: point, reach: reach)
-            }?.id
+            selectedItem = overlay(camera.id).items.last { $0.isNear(point, reach: reach) }?.id
             return
         }
         draft.append(point)
@@ -374,16 +372,6 @@ final class ReviewModel {
                 try? FileManager.default.removeItem(at: draft)
                 self.error = "Export failed: \(error.localizedDescription)"
             }
-        }
-    }
-}
-
-private extension OverlayItem {
-    func isLine(near point: PixelPoint, reach: Double) -> Bool {
-        switch kind {
-        case .horizontal: abs(points[0].y - point.y) < reach
-        case .vertical: abs(points[0].x - point.x) < reach
-        case .line, .angle, .marker: false
         }
     }
 }

@@ -11,6 +11,14 @@ public struct PixelPoint: Codable, Hashable, Sendable {
     }
 
     public func distance(to other: PixelPoint) -> Double { hypot(other.x - x, other.y - y) }
+
+    /// To the nearest place between the two ends.
+    func distance(toLineFrom start: PixelPoint, to end: PixelPoint) -> Double {
+        let across = end.x - start.x, down = end.y - start.y, square = across * across + down * down
+        guard square > 0 else { return distance(to: start) }
+        let part = min(max(((x - start.x) * across + (y - start.y) * down) / square, 0), 1)
+        return distance(to: PixelPoint(x: start.x + part * across, y: start.y + part * down))
+    }
 }
 
 public struct Calibration: Codable, Equatable, Sendable {
@@ -54,6 +62,18 @@ public struct OverlayItem: Codable, Equatable, Identifiable, Sendable {
         self.id = id
         self.kind = kind
         self.points = points
+    }
+
+    /// Whether `point` is closer than `reach` to one of the points or to what is drawn between them.
+    public func isNear(_ point: PixelPoint, reach: Double) -> Bool {
+        guard points.count == kind.pointCount else { return false }
+        if points.contains(where: { $0.distance(to: point) < reach }) { return true }
+        return switch kind {
+        case .horizontal: abs(points[0].y - point.y) < reach
+        case .vertical: abs(points[0].x - point.x) < reach
+        case .line, .angle: zip(points, points.dropFirst()).contains { point.distance(toLineFrom: $0, to: $1) < reach }
+        case .marker: false
+        }
     }
 
     public struct Measurement: Equatable, Sendable {

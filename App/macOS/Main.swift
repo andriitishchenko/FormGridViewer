@@ -24,6 +24,18 @@ enum Main {
 
     private static func callAndWait(_ tool: String, _ arguments: JSONValue) throws -> ToolResult {
         if let result = try ControlSocket.call(AppHome.agentSocket, tool: tool, arguments: arguments) { return result }
+        try opening.withLock { try openApp() }
+        guard let result = try ControlSocket.call(AppHome.agentSocket, tool: tool, arguments: arguments) else { throw noAnswer }
+        return result
+    }
+
+    /// Calls come in parallel, and only the first one may open the app.
+    private static let opening = NSLock()
+    private static var noAnswer: AgentError { AgentError("FormGrid was opened but does not answer. Ask the user to look at it.") }
+
+    /// Returns when the app can be called.
+    private static func openApp() throws {
+        if try ControlSocket.isOpen(AppHome.agentSocket) { return }
         let open = Process()
         open.executableURL = URL(filePath: "/usr/bin/open")
         // A second copy only for a folder of its own: the user may have the app open.
@@ -34,9 +46,9 @@ enum Main {
         try open.run()
         for _ in 0..<80 {
             usleep(250_000)
-            if let result = try ControlSocket.call(AppHome.agentSocket, tool: tool, arguments: arguments) { return result }
+            if try ControlSocket.isOpen(AppHome.agentSocket) { return }
         }
-        throw AgentError("FormGrid was opened but does not answer. Ask the user to look at it.")
+        throw noAnswer
     }
 }
 

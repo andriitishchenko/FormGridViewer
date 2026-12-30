@@ -48,9 +48,11 @@ private func ask(_ server: MCPServer, _ message: JSONValue) async throws -> JSON
     let url = URL(filePath: "/tmp/formgrid-\(UUID().uuidString.prefix(8)).sock")
     defer { try? FileManager.default.removeItem(at: url) }
     #expect(try ControlSocket.call(url, tool: "a", arguments: [:]) == nil)
+    #expect(try !ControlSocket.isOpen(url))
     let picture = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0) })
     let listener = try ControlSocket.Listener(at: url) { tool, arguments in ToolResult(text: tool + arguments.text, jpeg: picture) }
     defer { withExtendedLifetime(listener) {} }
+    #expect(try ControlSocket.isOpen(url))
     #expect(try ControlSocket.call(url, tool: "a", arguments: ["b": 1]) == ToolResult(text: #"a{"b":1}"#, jpeg: picture))
     #expect(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int == 0o600)
     #expect(throws: AgentError.self) { _ = try ControlSocket.Listener(at: url) { _, _ in ToolResult(text: "") } }

@@ -42,10 +42,24 @@ public struct ShotFolder: Hashable, Identifiable, Sendable {
         try encoder.encode(manifest).write(to: manifestURL)
     }
 
+    private struct Damage: LocalizedError {
+        var errorDescription: String?
+    }
+
+    /// Far more than any clock shows, and calculations with it do not overflow.
+    private static let sane = -Int64.max / 16...Int64.max / 16
+
+    /// Throws when the files are damaged: at most one track for each camera, and only times that can be calculated with.
     public func tracks(manifest: ShotManifest) throws -> [CameraTrack] {
+        guard Set(manifest.cameras.map(\.camID)).count == manifest.cameras.count else {
+            throw Damage(errorDescription: "shot.json names a camera twice.")
+        }
         let decoder = JSONDecoder()
         let records = try Data(contentsOf: framesURL).split(separator: 0x0A)
             .map { try decoder.decode(FrameRecord.self, from: $0) }
+        guard Self.sane.contains(manifest.triggerNs), records.allSatisfy({ Self.sane.contains($0.ptsNs) }) else {
+            throw Damage(errorDescription: "The times of the frames are damaged.")
+        }
         let byCamera = Dictionary(grouping: records, by: \.camID)
         return manifest.cameras.compactMap { camera in
             CameraTrack(camID: camera.camID,

@@ -323,16 +323,30 @@ final class StandModel {
         }
     }
 
+    @ObservationIgnored private var presses = PressFilter()
+
     /// The button, a key, a remote or a phone.
     func trigger() {
+        if presses.accepts(at: HostClock.nowNs) { startOrStop() }
+    }
+
+    struct SavedTake {
+        let shot: ShotFolder
+        let message: String
+    }
+
+    /// Returns the take that is being saved now, if this has led to one.
+    @discardableResult func startOrStop() -> Task<SavedTake, any Error>? {
         if let recording { return finish(recording) }
         switch takeMode {
-        case .startStop: begin()
+        case .startStop:
+            begin()
+            return nil
         case .around:
             let time = triggerMode.triggerTime(
                 now: HostClock.nowNs, onScreen: player.onScreenNs, reactionNs: Int64(reactionSeconds * 1_000_000_000))
             let start = time - Int64(preSeconds * 1_000_000_000)
-            save(hub.beginTake(from: start), triggerNs: time, pre: preSeconds, post: postSeconds)
+            return save(hub.beginTake(from: start), triggerNs: time, pre: preSeconds, post: postSeconds)
         }
     }
 
@@ -355,26 +369,26 @@ final class StandModel {
         })
     }
 
-    private func finish(_ recording: Recording) {
-        // A remote may send one press twice.
-        guard Date().timeIntervalSince(recording.pressed) * 1_000_000_000 >= Double(TakeSpan.shortestNs) else { return }
+    @discardableResult private func finish(_ recording: Recording) -> Task<SavedTake, any Error>? {
+        // Too short to be a take.
+        guard Date().timeIntervalSince(recording.pressed) * 1_000_000_000 >= Double(TakeSpan.shortestNs) else { return nil }
         recording.autoStop.cancel()
         self.recording = nil
         guard let span = TakeSpan.between(recording.startNs, pressedNs, longestNs: Int64(recording.longest * 1_000_000_000)) else {
             hub.endTake(recording.id)
             message = "Take not saved: Live View showed the same moment at the start and at the end"
             NSSound.beep()
-            return
+            return nil
         }
-        save(recording.id, triggerNs: span.lowerBound, pre: 0, post: Double(span.upperBound - span.lowerBound) / 1_000_000_000)
+        return save(recording.id, triggerNs: span.lowerBound, pre: 0, post: Double(span.upperBound - span.lowerBound) / 1_000_000_000)
     }
 
-    private func save(_ take: UUID, triggerNs: Int64, pre: Double, post: Double) {
+    private func save(_ take: UUID, triggerNs: Int64, pre: Double, post: Double) -> Task<SavedTake, any Error> {
         let writer = ShotWriter(root: shotsFolder, preSeconds: pre, postSeconds: post)
         let names = Dictionary(uniqueKeysWithValues: camIDs.compactMap { camID in name(camID).map { (camID, $0) } })
         pendingShots += 1
         dismissMessage()
-        Task {
+        return Task {
             defer {
                 pendingShots -= 1
                 hub.endTake(take)
@@ -386,16 +400,20 @@ final class StandModel {
                 // Say it now: later nobody can film the moment again.
                 let saved = (try? shot.manifest().cameras.map(\.camID)) ?? []
                 let missing = hub.channels.map { $0.snapshot() }.filter { $0.isOnline && !saved.contains($0.camID) }.map { title($0.camID) }
-                message = "Saved take \(shot.name)" + (missing.isEmpty ? "" : " without \(missing.joined(separator: ", "))")
+                let text = "Saved take \(shot.name)" + (missing.isEmpty ? "" : " without \(missing.joined(separator: ", "))")
+                message = text
                 if !missing.isEmpty { NSSound.beep() }
                 Task {
                     try? await Task.sleep(for: .seconds(10))
                     if savedShot == shot { dismissMessage() }
                 }
+                return SavedTake(shot: shot, message: text)
             } catch {
                 savedShot = nil
-                message = "Take not saved: \(error.localizedDescription)"
+                let text = "Take not saved: \(error.localizedDescription)"
+                message = text
                 NSSound.beep()
+                throw AgentError(text)
             }
         }
     }
