@@ -122,6 +122,11 @@ public struct CameraOverlay: Codable, Equatable, Sendable {
         self.calibration = calibration
         self.items = items
     }
+
+    /// The drawing that a click means: one with a point there, else one that passes there. Of several the newest.
+    public func item(at point: PixelPoint, reach: Double) -> OverlayItem? {
+        items.last { $0.points.contains { $0.distance(to: point) < reach } } ?? items.last { $0.isNear(point, reach: reach) }
+    }
 }
 
 /// `overlays.json`.

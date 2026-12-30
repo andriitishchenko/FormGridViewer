@@ -398,6 +398,18 @@ private func ring(seconds: Int64, frames count: Int) -> FrameRing {
         #expect(!OverlayItem(kind: .horizontal, points: []).isNear(point(0, 0), reach: 5))
     }
 
+    @Test func clickOnAnEndMeansThatDrawing() {
+        let old = OverlayItem(kind: .line, points: [point(50, 50), point(50, 200)])
+        let new = OverlayItem(kind: .line, points: [point(0, 50), point(100, 50)])
+        var overlay = CameraOverlay()
+        overlay.items = [old, new]
+        // The end of the old line lies on the new one.
+        #expect(overlay.item(at: point(51, 51), reach: 5)?.id == old.id)
+        #expect(overlay.item(at: point(20, 51), reach: 5)?.id == new.id)
+        #expect(overlay.item(at: point(51, 120), reach: 5)?.id == old.id)
+        #expect(overlay.item(at: point(20, 120), reach: 5) == nil)
+    }
+
     @Test func degenerateInputHasNoMeasurement() {
         let same = OverlayItem(kind: .angle, points: [point(0, 0), point(0, 0), point(1, 1)])
         #expect(same.measurements(calibration: nil).isEmpty)

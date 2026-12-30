@@ -262,7 +262,7 @@ final class ReviewModel {
         if activeCamID != camera.id { draft = [] }
         activeCamID = camera.id
         guard tool != .select else {
-            selectedItem = overlay(camera.id).items.last { $0.isNear(point, reach: reach) }?.id
+            selectedItem = overlay(camera.id).item(at: point, reach: reach)?.id
             return
         }
         draft.append(point)
