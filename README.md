@@ -3,6 +3,8 @@
 Delayed multi-camera replay and technique analysis for any sport: up to 5 iPhones film, the Mac shows a grid
 with a delay, saves takes and helps to analyze them.
 
+[![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/W3R22DEK1W)
+
 Status: stages 1 and 2 of the requirements are done. Tested with five synthetic cameras and one real iPhone.
 Stage 3 (240 fps on iPhone, automatic anchor search) has not been started.
 
