@@ -1,6 +1,6 @@
 cask "formgrid" do
-  version "0.1.0"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  version "0.1.2"
+  sha256 "358a1c416cd8c6869791aeea8fe632cf8340699d73589ddb9b00037fb0db57bc"
 
   url "https://github.com/andriitishchenko/FormGridViewer/releases/download/v#{version}/FormGrid-#{version}.pkg"
   name "FormGrid"
