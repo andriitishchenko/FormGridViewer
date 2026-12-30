@@ -1,0 +1,20 @@
+#!/bin/bash
+# Run by the Installer as root before the new files are put in place: ends the running app, whoever started it.
+# Not its helpers for agents (`FormGridViewer mcp`): they only pass messages on and reach the new app too.
+app='^/Applications/FormGridViewer\.app/Contents/MacOS/FormGridViewer$'
+# For postinstall: whose app to open again. One left by an installation that failed must not count.
+users=/var/run/formgrid-reopen
+/bin/rm -f "$users"
+running=$(/usr/bin/pgrep -f "$app") || exit 0
+/bin/ps -o uid= -p "$(echo $running | /usr/bin/tr ' ' ',')" | /usr/bin/sort -u > "$users"
+
+# The app takes up to 20 seconds to save a take that is being recorded. After that, by force.
+for signal in TERM KILL; do
+	/usr/bin/pkill -$signal -f "$app" || exit 0
+	end=$((SECONDS + 25))
+	while [ $SECONDS -lt $end ]; do
+		/usr/bin/pgrep -f "$app" >/dev/null || exit 0
+		sleep 0.1
+	done
+done
+exit 0

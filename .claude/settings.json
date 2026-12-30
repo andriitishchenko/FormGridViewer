@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(swift test --package-path Packages/FormGridCore)",
+      "Bash(swift test --package-path Packages/FormGridCore --filter *)",
+      "Bash(xcodebuild -project FormGridViewer.xcodeproj -scheme FormGridViewer -destination 'platform=macOS,arch=arm64' build)",
+      "Bash(xcodebuild -project FormGridViewer.xcodeproj -scheme FormGridCamera -destination 'generic/platform=iOS Simulator' build)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./**/.env)",
+      "Read(./**/*.p8)",
+      "Read(./**/*.key)",
+      "Read(./**/*.cer)",
+      "Read(./**/*.p12)",
+      "Read(./**/*.mobileprovision)",
+      "Read(./**/*.provisionprofile)",
+      "Read(./Local.xcconfig)"
+    ]
+  }
+}

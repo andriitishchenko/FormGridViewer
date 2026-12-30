@@ -1,0 +1,1211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000">
+<title>FormGrid Camera</title>
+<style>
+  :root { color-scheme: dark; font: 17px/1.4 system-ui, sans-serif; }
+  body { margin: 0 auto; max-width: 640px; padding: max(16px, env(safe-area-inset-top)) 16px 32px; background: #111; color: #fff; }
+  h1 { font-size: 1.3rem; margin: 0 0 4px; }
+  h2 { font-size: 1.1rem; margin: 0 0 4px; }
+  p { margin: 0 0 16px; color: #bbb; }
+  video { position: fixed; right: 0; bottom: 0; width: 2px; height: 2px; opacity: .01; pointer-events: none; }
+  details { margin: 16px 0 0; color: #bbb; }
+  summary { padding: 12px 0; cursor: pointer; }
+  summary:focus-visible, a.button:focus-visible, input:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  input { box-sizing: border-box; width: 100%; min-height: 48px; border: 1px solid #636366; border-radius: 12px; background: #000; color: #fff; font: 600 1.3rem ui-monospace, monospace; text-align: center; text-transform: uppercase; }
+  section { margin: 0 0 16px; padding: 16px; border-radius: 12px; background: #222; }
+  ol { margin: 16px 0 0; padding-left: 24px; }
+  li { margin-bottom: 8px; }
+  a.button { display: block; padding: 12px; border-radius: 12px; background: #fff; color: #000; font-weight: 600; text-align: center; text-decoration: none; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0; font-variant-numeric: tabular-nums; }
+  dt { color: #bbb; }
+  dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+  #dark { position: fixed; inset: 0; background: #000; }
+  body.dark { background: #000; }
+  body.dark > :not(#dark, video) { display: none; }
+  .ok { color: #30d158; }
+  .bad { color: #ff9f0a; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="dark" role="button" aria-label="Screen is dimmed. Tap to show the status" hidden></div>
+<h1>FormGrid Camera</h1>
+<p>Leave this page open. The Mac controls everything.</p>
+<p id="hint" class="bad" hidden></p>
+<section id="pairing" hidden>
+  <h2><label for="code">Code from Setup on the Mac</label></h2>
+  <input id="code" placeholder="ABCD-2345" autocomplete="off" autocapitalize="characters" spellcheck="false">
+</section>
+<dl aria-live="off">
+  <dt>Mac</dt><dd id="socket">Not connected</dd>
+  <dt>Camera</dt><dd id="camera">Not started</dd>
+  <dt>Granted</dt><dd id="rate">–</dd>
+  <dt>Capture</dt><dd id="capture">–</dd>
+  <dt>Sent</dt><dd id="sent">–</dd>
+  <dt>Encoder</dt><dd id="encoder">–</dd>
+  <dt>Exposure lock</dt><dd id="lock">–</dd>
+  <dt>Zoom</dt><dd id="zoom">–</dd>
+  <dt>Screen stays on</dt><dd id="awake">–</dd>
+</dl>
+<details>
+  <summary>Stop the certificate warning (once per phone)</summary>
+  <p>Only for your own phone: on a borrowed one just accept the warning.</p>
+  <a class="button" href="/FormGrid.cer">Install Certificate</a>
+  <ol id="steps"></ol>
+</details>
+<details>
+  <summary>Let this page restart by itself</summary>
+  <p>The Mac reloads the page when needed. So that nobody has to allow the camera again each time, allow it for good in this browser's settings for this site. In Safari on iPhone: page menu → Website Settings → Camera → Allow.</p>
+</details>
+<!-- Never shown. It tells how the phone is turned, and replaces the worker's capture where that is not possible. -->
+<video id="video" autoplay muted playsinline aria-hidden="true"></video>
+<script id="worker" type="text/plain">
+"use strict";
+// Connection, clock, encoder and, where the browser allows it, capture. Away from the page, because everything the page
+// does (layout, scrolling, dialogs) would otherwise cost frames. All times here are on this worker's performance.now().
+
+// MARK: Messages, the same as in the iPhone app: [UInt32 body length][UInt8 type][body], big endian.
+
+const TYPE = { format: 2, frame: 3, ping: 4, pong: 5, status: 6, command: 7 };
+function message(type, bodyLength) {
+  const view = new DataView(new ArrayBuffer(5 + bodyLength));
+  view.setUint32(0, bodyLength);
+  view.setUint8(4, type);
+  return view;
+}
+function jsonMessage(type, value) {
+  const body = new TextEncoder().encode(JSON.stringify(value));
+  const view = message(type, body.length);
+  new Uint8Array(view.buffer).set(body, 5);
+  return view;
+}
+// Frames and clock replies must use the same clock.
+const toNs = ms => BigInt(Math.round(ms * 1000)) * 1000n;
+const show = (id, text, isGood) => postMessage({ show: [id, text, isGood] });
+
+// MARK: Facts about this phone and browser. The Mac writes them to its session log, they go nowhere else.
+
+const facts = {};
+const tally = { busy: 0, network: 0, encoded: 0, encodeMs: 0, slowestMs: 0, queue: 0, drawn: 0, drawMs: 0, dropped: 0 };
+function diagnostics() {
+  const { encoded, encodeMs, slowestMs, queue, busy, network } = tally;
+  const all = { ...facts, encode_ms: encoded ? (encodeMs / encoded).toFixed(1) : "", encode_max_ms: slowestMs.toFixed(0), encode_queue: queue,
+                skipped_encoder_busy: busy, skipped_network: network, encoder_dropped: tally.dropped, waiting_bytes: socket.bufferedAmount,
+                capture: !source ? "none" : source.isBackground ? "background" : "page",
+                redrawn: source && source.isDirect !== undefined ? !source.isDirect : "",
+                turn: source && source.isTurnUnknown ? String(source.turn) : "", draw_ms: tally.drawn ? (tally.drawMs / tally.drawn).toFixed(1) : "" };
+  tally.drawn = tally.drawMs = 0;
+  tally.encoded = tally.encodeMs = tally.slowestMs = tally.queue = 0;
+  return Object.fromEntries(Object.entries(all).filter(([, value]) => value !== "").map(([key, value]) => [key, String(value)]));
+}
+
+// MARK: Connection
+
+// The Mac decides, because it knows the network and all cameras.
+let bitrateLimit = 6e6;
+// A second and a half of video. Beyond this the network is too slow and frames are skipped.
+const maxWaiting = () => Math.max(bitrateLimit / 8 * 1.5, 400000);
+let account = null, socket = null, retry = null, isJoined = false, sentFormat = null, needsKeyframe = true, lastHeard = 0;
+let isLocked = false, zoom;
+
+function setJoined(joined) {
+  if (isJoined === joined) return;
+  isJoined = joined;
+  postMessage({ joined });
+}
+
+function connect() {
+  clearTimeout(retry);
+  retry = null;
+  if (!account || socket) return;
+  const current = new WebSocket(account.url);
+  current.binaryType = "arraybuffer";
+  socket = current;
+  lastHeard = performance.now();
+  show("socket", "Connecting…");
+  current.onmessage = event => {
+    if (socket !== current) return;
+    const received = performance.now();
+    lastHeard = received;
+    if (typeof event.data !== "string") return receive(new DataView(event.data), received);
+    const text = JSON.parse(event.data);
+    if (text.error) return disconnect("Wrong code", false, { wrongCode: true });
+    if (text.page && text.page !== account.page) postMessage({ outdated: text.page });
+    greet(current, text.challenge);
+  };
+  current.onclose = () => { if (socket === current) lose(); };
+}
+
+async function greet(current, challenge) {
+  const encode = value => new TextEncoder().encode(value);
+  const { code, hello } = account;
+  const key = await crypto.subtle.importKey("raw", encode(code), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const proof = new Uint8Array(await crypto.subtle.sign("HMAC", key, encode(challenge)));
+  // The connection may have changed while this was waiting.
+  if (socket !== current || current.readyState !== WebSocket.OPEN) return;
+  current.send(JSON.stringify({ proof: [...proof].map(byte => byte.toString(16).padStart(2, "0")).join(""), hello }));
+}
+
+/// Drops the connection and tries again.
+function lose() {
+  const old = socket;
+  socket = null;
+  setJoined(false);
+  if (old) old.close();
+  if (!account) return;
+  show("socket", "No connection, trying again…", false);
+  clearTimeout(retry);
+  retry = setTimeout(connect, 1000);
+}
+
+function disconnect(text, isGood, details = {}) {
+  account = null;
+  clearTimeout(retry);
+  const old = socket;
+  socket = null;
+  setJoined(false);
+  if (old) old.close();
+  show("socket", text, isGood);
+  postMessage({ disconnected: details });
+}
+
+function receive(view, received) {
+  switch (view.getUint8(4)) {
+  case TYPE.ping: {
+    // The first ping means that the Mac has given this camera a place.
+    if (!isJoined) {
+      sentFormat = null;
+      needsKeyframe = true;
+      // What was lost before nobody has missed.
+      captureDropped = 0;
+      setJoined(true);
+      show("socket", "Connected", true);
+    }
+    const reply = message(TYPE.pong, 24);
+    reply.setBigInt64(5, view.getBigInt64(5));
+    reply.setBigInt64(13, toNs(received));
+    reply.setBigInt64(21, toNs(performance.now()));
+    socket.send(reply);
+    break;
+  }
+  case TYPE.command: {
+    const command = JSON.parse(new TextDecoder().decode(new Uint8Array(view.buffer, 5)));
+    if (command.sendKeyframe) forceKeyframe = true;
+    if (command.setLocked) postMessage({ setLocked: command.setLocked._0 });
+    if (command.setZoom) postMessage({ setZoom: command.setZoom._0 });
+    if (command.setStream) {
+      const { height, fps, bitrate, picture } = command.setStream._0;
+      setBitrate(bitrate);
+      postMessage({ setStream: { height, fps, picture } });
+    }
+    if (command.reload) postMessage({ reload: true });
+    if (command.reject) disconnect(command.reject.reason, false, { rejected: true });
+    break;
+  }
+  }
+}
+
+// MARK: Encoder
+
+let encoder = null, encoderSize = "", attempt = 0, format = null, forceKeyframe = true, lastKeyframe = -Infinity;
+let index = 0, captured = 0, sent = 0, sentBytes = 0, captureDropped = 0;
+// Number of each frame that is inside the encoder, by its timestamp.
+const inside = new Map();
+/// Safari returns some timestamps a microsecond off, because it keeps them as fractions of a second. Real frames are at
+/// least 100 microseconds apart.
+function findInside(timestamp) {
+  if (inside.has(timestamp)) return timestamp;
+  for (const own of inside.keys()) if (Math.abs(own - timestamp) <= 10) return own;
+}
+
+/// Takes the H.264 parameter sets out of the "avcC" description. The Mac expects 4-byte lengths before each unit.
+function parseDescription(source) {
+  const bytes = source instanceof ArrayBuffer ? new Uint8Array(source)
+    : new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+  if (bytes[0] !== 1 || (bytes[4] & 3) !== 3) throw new Error("Unsuitable H.264 stream");
+  const sets = [];
+  let position = 5;
+  for (const mask of [0x1f, 0xff]) {
+    const count = bytes[position++] & mask;
+    for (let number = 0; number < count; number++) {
+      const length = bytes[position] << 8 | bytes[position + 1];
+      sets.push(btoa(String.fromCharCode(...bytes.subarray(position + 2, position + 2 + length))));
+      position += 2 + length;
+    }
+  }
+  return sets;
+}
+
+function onChunk(chunk, metadata, width, height) {
+  const timestamp = findInside(chunk.timestamp), { number, since } = inside.get(timestamp) || {};
+  inside.delete(timestamp);
+  // Frames come out in order, so an older one that is still inside was dropped by the encoder.
+  for (const [older, { number: olderNumber }] of inside) {
+    if (!(olderNumber < number)) break;
+    inside.delete(older);
+    tally.dropped += 1;
+  }
+  if (since !== undefined) {
+    const spent = performance.now() - since;
+    tally.encoded += 1;
+    tally.encodeMs += spent;
+    tally.slowestMs = Math.max(tally.slowestMs, spent);
+  }
+  const description = metadata && metadata.decoderConfig && metadata.decoderConfig.description;
+  if (description) format = JSON.stringify({ codec: "h264", width, height, parameterSets: parseDescription(description) });
+  if (!isJoined || !format || number === undefined) return;
+  const isKeyframe = chunk.type === "key";
+  if (socket.bufferedAmount > maxWaiting()) needsKeyframe = true;
+  if (needsKeyframe) {
+    if (!isKeyframe || socket.bufferedAmount > maxWaiting()) { forceKeyframe = true; tally.network += 1; return; }
+    needsKeyframe = false;
+  }
+  if (format !== sentFormat) {
+    socket.send(jsonMessage(TYPE.format, JSON.parse(format)));
+    sentFormat = format;
+  }
+  const view = message(TYPE.frame, 17 + chunk.byteLength);
+  view.setBigUint64(5, BigInt(number));
+  view.setBigInt64(13, BigInt(timestamp) * 1000n);
+  view.setUint8(21, isKeyframe ? 1 : 0);
+  chunk.copyTo(new Uint8Array(view.buffer, 22));
+  socket.send(view);
+  if (source) source.sent += 1;
+  sent += 1;
+  sentBytes += view.byteLength;
+}
+
+function closeEncoder() {
+  attempt += 1;
+  if (encoder && encoder.state !== "closed") encoder.close();
+  encoder = null;
+  encoderSize = "";
+  inside.clear();
+}
+
+let encoderConfig = null;
+/// Changes the running encoder, without a break in the video.
+function setBitrate(bitrate) {
+  bitrateLimit = bitrate;
+  if (!encoder || encoder.state !== "configured") return;
+  const wanted = bitrateFor(encoderConfig);
+  if (wanted === encoderConfig.bitrate) return;
+  encoderConfig = { ...encoderConfig, bitrate: wanted };
+  try {
+    encoder.configure(encoderConfig);
+    forceKeyframe = true;
+    describeEncoder();
+  } catch (error) {
+    // The next frame starts a new one.
+    closeEncoder();
+    show("encoder", error.message, false);
+  }
+}
+/// A smaller picture than the Mac expects needs fewer bits.
+const bitrateFor = ({ width, height, framerate }) =>
+  Math.round(Math.min(bitrateLimit, Math.max(12e6 * Math.sqrt(width * height * framerate / (1920 * 1080 * 60)), 1e6)));
+const describeEncoder = () => {
+  const { codec, hardwareAcceleration, width, height, bitrate } = encoderConfig;
+  facts.encoder = `${codec} ${hardwareAcceleration} ${width}x${height} ${(bitrate / 1e6).toFixed(1)}M`;
+};
+
+async function prepareEncoder(width, height, frameRate) {
+  if (!("VideoEncoder" in self)) return show("encoder", "Not supported by this browser", false);
+  const mine = attempt;
+  const base = { width, height, framerate: frameRate, bitrate: bitrateFor({ width, height, framerate: frameRate }), latencyMode: "realtime", avc: { format: "avc" } };
+  // High and baseline profile, each with a level that allows 1080p60.
+  for (const codec of ["avc1.64002a", "avc1.42002a"]) {
+    for (const hardwareAcceleration of ["prefer-hardware", "no-preference"]) {
+      const config = { ...base, codec, hardwareAcceleration };
+      try {
+        const { supported } = await VideoEncoder.isConfigSupported(config);
+        // The phone was turned or the picture changed while this was waiting.
+        if (mine !== attempt) return;
+        if (!supported) continue;
+        const candidate = new VideoEncoder({
+          output: (chunk, metadata) => {
+            if (encoder !== candidate) return;
+            try { onChunk(chunk, metadata, width, height); } catch (error) { show("encoder", error.message, false); }
+          },
+          error: error => {
+            if (encoder !== candidate) return;
+            closeEncoder();
+            show("encoder", error.message, false);
+          }
+        });
+        // The Mac may have changed its mind meanwhile.
+        const latest = { ...config, bitrate: bitrateFor(config) };
+        candidate.configure(latest);
+        encoder = candidate;
+        encoderConfig = latest;
+        format = null;
+        forceKeyframe = true;
+        describeEncoder();
+        return show("encoder", `H.264 ${width}×${height}`, true);
+      } catch {
+        if (mine !== attempt) return;
+      }
+    }
+  }
+  show("encoder", `No H.264 for ${width}×${height}`, false);
+}
+
+/// `time` is the moment of capture in milliseconds. `makeUpright` returns the frame to encode; it is called only when needed.
+function encode(time, makeUpright) {
+  // Encoders need even sizes.
+  const width = source.width & ~1, height = source.height & ~1, size = `${width}x${height}`;
+  if (!width || !height) return;
+  if (size !== encoderSize) {
+    closeEncoder();
+    encoderSize = size;
+    prepareEncoder(width, height, source.frameRate);
+  }
+  // A slow phone must skip frames instead of falling further and further behind.
+  if (!encoder || !isJoined) return;
+  tally.queue = Math.max(tally.queue, encoder.encodeQueueSize);
+  if (encoder.encodeQueueSize >= 6) { tally.busy += 1; return; }
+  const timestamp = Math.round(time * 1000);
+  let frame;
+  try {
+    frame = makeUpright(width, height, timestamp);
+    // Half a second between keyframes, as the Mac's buffer expects.
+    const keyFrame = forceKeyframe || time - lastKeyframe >= 495;
+    // An encoder may drop a frame without telling.
+    if (inside.size > 120) inside.clear();
+    inside.set(timestamp, { number: index, since: performance.now() });
+    encoder.encode(frame, { keyFrame });
+    if (keyFrame) { lastKeyframe = time; forceKeyframe = false; }
+  } catch (error) {
+    inside.delete(timestamp);
+    show("encoder", error.message, false);
+  } finally {
+    if (frame) frame.close();
+  }
+}
+
+// MARK: Capture time
+
+let lastTime = 0;
+/// Frames never go back in time, also when the estimate changes.
+const forward = time => lastTime = Math.max(time, lastTime + 0.1);
+
+/// Turns the timestamps of the camera's stream into this worker's time.
+class CaptureClock {
+  arrival = null;
+
+  time(timestamp, now) {
+    const media = timestamp / 1000, difference = now - media;
+    // The stream's clock is even, but starts anywhere. The frame that arrived fastest shows the difference best;
+    // it may grow slowly, because the two clocks drift apart.
+    const isReset = this.arrival === null || Math.abs(difference - this.arrival) > 300;
+    this.arrival = isReset ? difference : Math.min(this.arrival + 0.02, difference);
+    return forward(media + this.arrival);
+  }
+
+}
+
+// MARK: Capture
+
+/// Where frames come from: `reader` for the camera's own stream, or the page, which posts each frame.
+let source = null;
+// The latest size may arrive while the previous camera is still being closed.
+let latestSize = null;
+
+/// The phone was turned. Better no picture for a moment than a wrong one.
+function forgetTurn(mine) {
+  mine.turn = null;
+  mine.votes = [];
+  mine.unknownSince = performance.now();
+}
+// Without this property nobody knows whether the picture is upright. Drawing it is always right.
+const tellsRotation = "VideoFrame" in self && "rotation" in VideoFrame.prototype;
+
+async function stopSource() {
+  const old = source;
+  source = null;
+  closeEncoder();
+  if (!old || !old.reader) return;
+  try { await old.reader.cancel(); } catch { /* already over */ }
+  if (old.track) old.track.stop();
+}
+
+function startSource(request) {
+  const { id, frameRate, width, height, readable, track, isTurnUnknown } = request;
+  source = { id, frameRate, width, height, track, clock: new CaptureClock(), steps: [], last: null, started: performance.now(),
+             frames: 0, sent: 0, wrongShape: 0,
+             // Quarter turns clockwise that make the picture upright, or null while that is unknown.
+             turn: isTurnUnknown ? null : 0, isTurnUnknown, look: null, votes: [], isBackground: Boolean(readable || track) };
+  if (latestSize && latestSize.id === id) [source.width, source.height] = latestSize.size;
+  if (!source.isBackground) return;
+  const stream = readable || new MediaStreamTrackProcessor({ track, maxBufferSize: 3 }).readable;
+  source.reader = stream.getReader();
+  pump(source);
+}
+
+async function pump(mine) {
+  try {
+    while (source === mine) {
+      const { done, value } = await mine.reader.read();
+      if (done) break;
+      try { if (source === mine) onCameraFrame(mine, value); } finally { value.close(); }
+    }
+  } catch (error) {
+    if (source === mine) postMessage({ unusable: mine.id, reason: error.message });
+  }
+}
+
+function onCameraFrame(mine, frame) {
+  const now = performance.now(), timestamp = frame.timestamp;
+  mine.frames += 1;
+  captured += 1;
+  // The stream does not say what it skipped. A gap much longer than the usual step does.
+  const step = mine.last === null ? 0 : timestamp - mine.last;
+  mine.last = timestamp;
+  let skipped = 0;
+  if (step > 0) {
+    const usual = [...mine.steps].sort((a, b) => a - b)[mine.steps.length >> 1];
+    if (isWarm() && mine.steps.length >= 10 && step > usual * 1.5) skipped = Math.min(Math.round(step / usual) - 1, 1000);
+    mine.steps.push(step);
+    if (mine.steps.length > 31) mine.steps.shift();
+  }
+  // Reported apart, like in the iPhone app: a gap in the numbers means a loss after capture.
+  index += 1;
+  captureDropped += skipped;
+
+  const time = mine.clock.time(timestamp, now);
+  if (mine.frames % 60 === 1) {
+    facts.frame = `${frame.format} ${frame.displayWidth}x${frame.displayHeight} of ${frame.codedWidth}x${frame.codedHeight}`
+      + ` rotation ${tellsRotation ? frame.rotation : "unknown"}`;
+  }
+  if (mine.isTurnUnknown) {
+    const look = mine.look;
+    mine.look = null;
+    if (look) compareLook(mine, frame, look);
+    if (mine.turn === null) return;
+    return encode(time, (width, height, stamp) => {
+      mine.isDirect = false;
+      return draw(frame, width, height, stamp, mine.turn, look);
+    });
+  }
+  const isTurned = tellsRotation && (frame.rotation || 0) % 180 !== 0;
+  // While the phone is being turned, the page and the camera disagree for a moment. If it lasts, the frames are unusable.
+  if (!isTurned && (frame.displayWidth > frame.displayHeight) !== (mine.width > mine.height)) {
+    mine.wrongShape += 1;
+    if (mine.wrongShape === 90) postMessage({ unusable: mine.id, reason: "wrong orientation" });
+    return;
+  }
+  mine.wrongShape = 0;
+  encode(time, (width, height, stamp) => {
+    // Encoders ignore the note how to turn the picture.
+    mine.isDirect = tellsRotation && !frame.rotation && !frame.flip && frame.displayWidth === mine.width;
+    return mine.isDirect ? new VideoFrame(frame, { timestamp: stamp }) : draw(frame, width, height, stamp);
+  });
+}
+
+/// Starting an encoder may hold everything up for a second. That is not a loss.
+const isWarm = () => source.sent >= 30;
+
+// Safari gives this worker the picture as the sensor sees it and does not say how the phone is turned. The page's video
+// element is always upright, so a tiny copy of it, the look, is compared with the same picture turned four ways.
+
+const LOOK = 32;
+const lookCanvas = "OffscreenCanvas" in self ? new OffscreenCanvas(LOOK, LOOK) : null;
+
+/// How much the frame differs from the look when it is turned by 0 to 3 quarters, and these turns from best to worst.
+function compare(frame, look) {
+  const context = lookCanvas.getContext("2d", { willReadFrequently: true });
+  context.drawImage(frame, 0, 0, LOOK, LOOK);
+  const own = toGray(context.getImageData(0, 0, LOOK, LOOK).data);
+  const differences = [0, 0, 0, 0], last = LOOK - 1;
+  for (let y = 0; y < LOOK; y++) {
+    for (let x = 0; x < LOOK; x++) {
+      const wanted = look[y * LOOK + x];
+      differences[0] += Math.abs(wanted - own[y * LOOK + x]);
+      differences[1] += Math.abs(wanted - own[(last - x) * LOOK + y]);
+      differences[2] += Math.abs(wanted - own[(last - y) * LOOK + last - x]);
+      differences[3] += Math.abs(wanted - own[x * LOOK + last - y]);
+    }
+  }
+  return { differences, order: [0, 1, 2, 3].sort((a, b) => differences[a] - differences[b]) };
+}
+// A dark or even picture looks the same from every side and says nothing.
+const isClear = ({ differences, order }) => differences[order[0]] <= differences[order[1]] * 0.75;
+
+function compareLook(mine, frame, look) {
+  const result = compare(frame, look), { differences, order } = result;
+  facts.look = order.map(turn => `${turn}:${(differences[turn] / LOOK / LOOK).toFixed(1)}`).join(" ");
+  if (!isClear(result)) return;
+  mine.votes.push(order[0]);
+  // Later on, something that moves must not turn the picture over.
+  const needed = mine.turn === null ? 2 : 3, recent = mine.votes.slice(-needed);
+  if (mine.votes.length > 3) mine.votes.shift();
+  if (recent.length < needed || recent.some(turn => turn !== order[0]) || mine.turn === order[0]) return;
+  mine.turn = order[0];
+  forceKeyframe = true;
+  postMessage({ turnKnown: mine.id });
+}
+
+/// Brightness around the average, because the two copies may differ in exposure.
+function toGray(pixels) {
+  const gray = new Float32Array(LOOK * LOOK);
+  let sum = 0;
+  for (let i = 0; i < gray.length; i++) sum += gray[i] = 0.3 * pixels[i * 4] + 0.6 * pixels[i * 4 + 1] + 0.1 * pixels[i * 4 + 2];
+  return gray.map(value => value - sum / gray.length);
+}
+
+/// Turns pictures on the graphics chip. Drawing on a plain canvas costs a phone's processor half of its time.
+class Turner {
+  constructor() {
+    this.canvas = new OffscreenCanvas(16, 16);
+    const gl = this.gl = this.canvas.getContext("webgl", { alpha: false, antialias: false, depth: false });
+    if (!gl) throw new Error("no WebGL");
+    const program = gl.createProgram();
+    for (const [type, text] of [
+      [gl.VERTEX_SHADER, "attribute vec4 place; varying vec2 from; void main() { gl_Position = vec4(place.xy, 0, 1); from = place.zw; }"],
+      [gl.FRAGMENT_SHADER, "precision mediump float; varying highp vec2 from; uniform sampler2D picture; void main() { gl_FragColor = vec4(texture2D(picture, from).rgb, 1); }"]
+    ]) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, text);
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+    }
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error("no shader");
+    gl.useProgram(program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    const place = gl.getAttribLocation(program, "place");
+    gl.enableVertexAttribArray(place);
+    gl.vertexAttribPointer(place, 4, gl.FLOAT, false, 0, 0);
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, side, gl.CLAMP_TO_EDGE);
+    for (const filter of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, filter, gl.LINEAR);
+  }
+
+  draw(frame, width, height, timestamp, turn) {
+    const { gl, canvas } = this;
+    if (gl.isContextLost()) throw new Error("graphics lost");
+    if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; gl.viewport(0, 0, width, height); }
+    if (turn !== this.turn) {
+      this.turn = turn;
+      // For each corner of the result: where its color comes from. Both count from the top left.
+      const from = [(x, y) => [x, y], (x, y) => [y, 1 - x], (x, y) => [1 - x, 1 - y], (x, y) => [1 - y, x]][turn];
+      const corners = [[0, 0], [1, 0], [0, 1], [1, 1]].flatMap(([x, y]) => [x * 2 - 1, 1 - y * 2, ...from(x, y)]);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(corners), gl.STATIC_DRAW);
+    }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, frame);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    return new VideoFrame(canvas, { timestamp });
+  }
+}
+
+let canvas = null, turner = null, isTurnerGood = true;
+// Quarters to add. Safari already turns the picture on its way into a texture, other browsers do not.
+let textureTurn = null;
+
+/// `look` lets the result be checked: browsers differ in what they put into a texture.
+function draw(frame, width, height, timestamp, turn = 0, look = null) {
+  const started = performance.now();
+  let result = null;
+  if (isTurnerGood) {
+    try {
+      if (!turner) turner = new Turner();
+      result = turner.draw(frame, width, height, timestamp, (turn + (textureTurn || 0)) % 4);
+      if (look) {
+        let check = compare(result, look);
+        if (textureTurn === null && isClear(check)) {
+          textureTurn = check.order[0];
+          if (textureTurn) {
+            result.close();
+            result = turner.draw(frame, width, height, timestamp, (turn + textureTurn) % 4);
+            check = compare(result, look);
+          }
+        }
+        facts.turner = check.order.map(item => `${item}:${(check.differences[item] / LOOK / LOOK).toFixed(1)}`).join(" ");
+        const isBlank = check.differences[0] === check.differences[1] && check.differences[0] === check.differences[2];
+        if (isBlank || (isClear(check) && check.order[0] !== 0)) throw new Error(`wrong picture ${facts.turner}`);
+      }
+    } catch (error) {
+      if (result) result.close();
+      result = null;
+      isTurnerGood = false;
+      turner = null;
+      facts.turner_failed = error.message;
+    }
+  }
+  if (!result) result = drawPlainly(frame, width, height, timestamp, turn);
+  facts.drawn_with = isTurnerGood ? `webgl +${textureTurn}` : "2d";
+  tally.drawn += 1;
+  tally.drawMs += performance.now() - started;
+  return result;
+}
+
+function drawPlainly(frame, width, height, timestamp, turn) {
+  if (!canvas) canvas = new OffscreenCanvas(width, height);
+  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+  const context = canvas.getContext("2d", { alpha: false });
+  const [across, down] = turn % 2 ? [height, width] : [width, height];
+  context.setTransform(1, 0, 0, 1, width / 2, height / 2);
+  context.rotate(turn * Math.PI / 2);
+  context.drawImage(frame, -across / 2, -down / 2, across, down);
+  return new VideoFrame(canvas, { timestamp });
+}
+
+/// A frame the page took from its video element. It is already upright.
+function onPageFrame({ frame, time, skipped, id }) {
+  try {
+    if (!source || source.id !== id || source.isBackground) return;
+    source.frames += 1;
+    captured += 1;
+    if (!isWarm()) skipped = 0;
+    index += 1;
+    captureDropped += skipped;
+    // The size comes with the frame: a message about it might be late.
+    source.width = frame.displayWidth;
+    source.height = frame.displayHeight;
+    encode(forward(time), (_, __, timestamp) => new VideoFrame(frame, { timestamp }));
+  } finally {
+    frame.close();
+  }
+}
+
+// MARK: Once per second
+
+let reported = performance.now();
+setInterval(() => {
+  const now = performance.now(), seconds = (now - reported) / 1000;
+  reported = now;
+  if (isJoined) {
+    const { encoded, encodeMs, drawn, drawMs, busy, network } = tally;
+    // The Mac adjusts the stream by this.
+    const load = { height: source && source.frames && !isNaN(source.width) ? Math.min(source.width, source.height) : null,
+                   fps: source ? source.frameRate : null,
+                   encodeMs: source && encoded && isWarm() ? encodeMs / encoded : null, drawMs: drawn ? drawMs / drawn : null,
+                   skippedBusy: busy, skippedNetwork: network };
+    socket.send(jsonMessage(TYPE.status, { captureFPS: captured / seconds, captureDropped, isLocked, zoom, thermalState: 0, load,
+                                           diagnostics: diagnostics() }));
+    show("sent", `${(sent / seconds).toFixed(0)} fps · ${(sentBytes * 8 / seconds / 1e6).toFixed(1)} Mbit/s`, sent > 0);
+  } else {
+    show("sent", "–");
+  }
+  if (source && source.isTurnUnknown && source.turn === null && source.frames
+      && now - Math.max(source.started, source.unknownSince || 0) > 4000) {
+    postMessage({ unusable: source.id, reason: `cannot tell how the picture is turned, ${facts.look}` });
+  }
+  if (source) {
+    const way = !source.isBackground ? "in the page" : source.isDirect === false ? "in background, redrawn" : "in background";
+    postMessage({ captured: captured / seconds });
+    show("capture", `${way} · ${captureDropped} skipped`, source.isBackground);
+    // Some browsers accept the camera here and then deliver nothing.
+    if (source.isBackground && !source.frames && now - source.started > 3000) postMessage({ unusable: source.id, reason: "no frames" });
+  }
+  captured = sent = sentBytes = 0;
+  // The Mac asks for the time every second. Silence means that the Wi-Fi is gone even if the browser has not noticed.
+  if (socket && now - lastHeard > 6000) lose();
+}, 1000);
+
+// MARK: Orders from the page, one after another
+
+const toLocal = absolute => absolute - performance.timeOrigin;
+let orders = Promise.resolve();
+onmessage = ({ data }) => {
+  // Frames and sizes do not wait for a camera that is being closed.
+  if (data.frame) return onPageFrame({ ...data, time: toLocal(data.time) });
+  if (data.size) {
+    latestSize = data;
+    if (source && source.id === data.id) {
+      [source.width, source.height] = data.size;
+      if (source.isTurnUnknown) forgetTurn(source);
+    }
+    return;
+  }
+  if (data.look) {
+    if (source && source.id === data.id) source.look = toGray(data.look);
+    return;
+  }
+  orders = orders.then(() => obey(data)).catch(error => {
+    if (data.start) postMessage({ unusable: data.start.id, reason: error.message });
+  });
+};
+async function obey(data) {
+  if (data.connect) {
+    account = data.connect;
+    if (!socket) connect();
+  }
+  if (data.disconnect) disconnect("Not connected");
+  if (data.facts) Object.assign(facts, data.facts);
+  if ("isLocked" in data) isLocked = data.isLocked;
+  if ("zoom" in data) zoom = data.zoom;
+  if (data.start) { await stopSource(); startSource(data.start); }
+  if (data.stop) { await stopSource(); postMessage({ stopped: data.stop }); }
+}
+postMessage({ ready: { hasProcessor: "MediaStreamTrackProcessor" in self } });
+</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+function show(id, text, isGood) {
+  $(id).textContent = text;
+  $(id).className = isGood === undefined ? "" : isGood ? "ok" : "bad";
+}
+// Private windows may refuse to store anything.
+const memory = {
+  get(key) { try { return localStorage.getItem(key); } catch { return null; } },
+  set(key, value) { try { localStorage.setItem(key, value); } catch { /* asked again next time */ } }
+};
+const agent = navigator.userAgent;
+// An iPad calls itself a Mac, but a Mac has no touch screen.
+const isApplePhone = /iPhone|iPad|iPod/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1);
+const isAndroid = /Android/.test(agent);
+
+// MARK: Certificate. The page cannot find out by itself whether it was installed.
+
+{
+  const steps = isApplePhone ? [
+    "Tap Install Certificate in Safari and allow the download.",
+    "Open Settings → General → VPN & Device Management, tap FormGrid and install it.",
+    "Open Settings → General → About → Certificate Trust Settings and turn FormGrid on.",
+    "Close this page and scan the QR code again."
+  ] : isAndroid ? [
+    "Tap Install Certificate. The file is saved in Downloads.",
+    "Open Settings, search for “CA certificate” and choose the file FormGrid.cer.",
+    "Close this page and scan the QR code again."
+  ] : [
+    "Download the certificate and add it to the trusted root certificates of this device or browser.",
+    "Open this page again."
+  ];
+  $("steps").replaceChildren(...steps.map(text => {
+    const item = document.createElement("li");
+    item.textContent = text;
+    return item;
+  }));
+}
+
+// MARK: Code. The QR code carries it after "#", which browsers never send to a server.
+
+const cleanCode = text => text.toUpperCase().replace(/[\s-]/g, "");
+let code = cleanCode(location.hash.slice(1)) || memory.get("code") || "";
+if (location.hash) history.replaceState(null, "", location.pathname);
+function askForCode() {
+  code = "";
+  $("pairing").hidden = false;
+  $("code").focus();
+}
+$("code").oninput = () => {
+  code = cleanCode($("code").value);
+  if (code.length === 8) run();
+};
+
+const deviceID = memory.get("deviceID") || (() => {
+  const id = crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2);
+  memory.set("deviceID", id);
+  return id;
+})();
+const deviceName = (() => {
+  const device = /iPhone/.test(agent) ? "iPhone" : isApplePhone ? "iPad" : isAndroid ? "Android"
+    : /Macintosh/.test(agent) ? "Mac" : /Windows/.test(agent) ? "Windows" : "Browser";
+  const browser = /Edg/.test(agent) ? "Edge" : /Firefox|FxiOS/.test(agent) ? "Firefox"
+    : /Chrome|CriOS/.test(agent) ? "Chrome" : /Safari/.test(agent) ? "Safari" : "";
+  return browser ? `${device} · ${browser}` : device;
+})();
+
+// MARK: Worker. It owns the connection and the encoder; the page owns the camera and everything visible.
+
+const worker = new Worker(URL.createObjectURL(new Blob([$("worker").textContent], { type: "text/javascript" })));
+let workerReady;
+const workerAbilities = new Promise(resolve => { workerReady = resolve; });
+const stopWaiters = new Map();
+const tell = facts => worker.postMessage({ facts });
+worker.onerror = event => {
+  show("encoder", event.message || "The page could not start its worker", false);
+  tell({ error: `worker: ${event.message} ${event.lineno}` });
+};
+window.onerror = (text, _, line) => tell({ error: `page: ${text} ${line}` });
+window.onunhandledrejection = event => tell({ error: `page: ${event.reason && event.reason.message}` });
+const pageVersion = "PAGE_VERSION";
+tell({ page: pageVersion, agent, cores: navigator.hardwareConcurrency || "", pixel_ratio: devicePixelRatio });
+
+/// Loads the page again and keeps the code, which may not be stored yet.
+function reload() {
+  if (code) history.replaceState(null, "", "#" + code);
+  location.reload();
+}
+/// Only once for each version: a page that stays old for whatever reason must not reload forever.
+function reloadOnce(version) {
+  try {
+    if (sessionStorage.getItem("reloaded") === version) return;
+    sessionStorage.setItem("reloaded", version);
+  } catch { return; }
+  reload();
+}
+worker.onmessage = ({ data }) => {
+  if (data.show) show(...data.show);
+  if (data.turnKnown === sourceID && looksFor === sourceID) sendLooks(sourceID, true);
+  if (data.outdated) reloadOnce(data.outdated);
+  if (data.reload) reload();
+  if (data.ready) workerReady(data.ready);
+  if (data.stopped) { stopWaiters.get(data.stopped)(); stopWaiters.delete(data.stopped); }
+  if ("setLocked" in data) { wantsLock = data.setLocked; settle(); }
+  if ("setZoom" in data) { wantsZoom = data.setZoom; settle(); }
+  if (data.setStream) {
+    wanted = data.setStream;
+    memory.set("stream", JSON.stringify(wanted));
+    settle();
+  }
+  if ("captured" in data && track) {
+    show("camera", `${$("video").videoWidth}×${$("video").videoHeight}, ${data.captured.toFixed(0)} fps`, data.captured > 0);
+  }
+  if ("joined" in data) {
+    if (data.joined) { memory.set("code", code); $("pairing").hidden = true; }
+    isJoined = data.joined;
+    showStatus();
+  }
+  if (data.disconnected && data.disconnected.wrongCode) askForCode();
+  if (data.disconnected && data.disconnected.rejected) waitForTap();
+  // Too early to judge while the system itself holds the picture back.
+  if (data.unusable === sourceID && isBackground && track && !track.muted && !document.hidden) {
+    isBackgroundUsable = false;
+    tell({ background_failed: data.reason || "unknown" });
+    changeCamera(startSource);
+  }
+};
+
+// MARK: Frames
+
+let sourceID = 0, isBackground = false, isBackgroundUsable = true, pendingFrame = null, presented = 0, canvas = null;
+
+/// Gives the camera's stream to the worker. Where that is impossible, the page picks up each frame itself.
+async function startSource() {
+  const video = $("video"), id = ++sourceID;
+  const start = { id, frameRate, width: video.videoWidth, height: video.videoHeight };
+  isBackground = false;
+  if (isBackgroundUsable) {
+    let copy = null;
+    try {
+      if ("MediaStreamTrackProcessor" in window) {
+        const { readable } = new MediaStreamTrackProcessor({ track, maxBufferSize: 3 });
+        worker.postMessage({ start: { ...start, readable } }, [readable]);
+        isBackground = true;
+      } else if ((await workerAbilities).hasProcessor) {
+        copy = track.clone();
+        worker.postMessage({ start: { ...start, track: copy, isTurnUnknown: true } }, [copy]);
+        isBackground = true;
+        sendLooks(id);
+      }
+    } catch (error) {
+      // This browser cannot hand the camera over.
+      tell({ background_failed: error.message });
+      if (copy) copy.stop();
+    }
+  }
+  if (!isBackground) worker.postMessage({ start });
+  if (pendingFrame !== null) video.cancelVideoFrameCallback(pendingFrame);
+  presented = 0;
+  pageClock.offset = null;
+  pendingFrame = isBackground ? null : video.requestVideoFrameCallback(onFrame);
+}
+const phoneTurned = () => {
+  if (!isBackground) return;
+  worker.postMessage({ size: [$("video").videoWidth, $("video").videoHeight], id: sourceID });
+  if (looksFor !== null) sendLooks(sourceID);
+};
+$("video").onresize = phoneTurned;
+if (screen.orientation && screen.orientation.addEventListener) screen.orientation.addEventListener("change", phoneTurned);
+
+/// Shows the worker which side of the picture is up: often until it knows, then now and then.
+let looksFor = null, nextLook = null, lookCanvas = null;
+function sendLooks(id, isKnown = false) {
+  clearTimeout(nextLook);
+  looksFor = id;
+  const video = $("video");
+  if (id !== sourceID || !isBackground) { looksFor = null; return; }
+  if (!isKnown || !document.hidden) {
+    if (!lookCanvas) { lookCanvas = document.createElement("canvas"); lookCanvas.width = lookCanvas.height = 32; }
+    const context = lookCanvas.getContext("2d", { willReadFrequently: true });
+    context.drawImage(video, 0, 0, 32, 32);
+    worker.postMessage({ look: context.getImageData(0, 0, 32, 32).data, id });
+  }
+  nextLook = setTimeout(sendLooks, isKnown ? 5000 : 150, id, isKnown);
+}
+
+/// When a frame was captured, on the clock of performance.now().
+const pageClock = {
+  offset: null,
+  time(now, metadata) {
+    if (isExact(now, metadata)) return metadata.captureTime;
+    if (!(metadata.mediaTime > 0)) return now;
+    // The same estimate as in the worker, from the frame that arrived fastest.
+    const difference = now - metadata.mediaTime * 1000;
+    const isReset = this.offset === null || Math.abs(difference - this.offset) > 300;
+    this.offset = isReset ? difference : Math.min(this.offset + 0.02, difference);
+    return metadata.mediaTime * 1000 + this.offset;
+  }
+};
+const isExact = (now, metadata) => metadata.captureTime > now - 1000 && metadata.captureTime <= now + 5;
+
+function makeFrame(video, width, height) {
+  if (!canvas) {
+    const frame = new VideoFrame(video, { timestamp: 0 });
+    // Some browsers hand out the picture as the sensor sees it, with a note how to turn it. Encoders ignore the note.
+    if (!frame.rotation && !frame.flip && frame.displayWidth === video.videoWidth) return frame;
+    frame.close();
+    canvas = document.createElement("canvas");
+  }
+  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+  canvas.getContext("2d", { alpha: false }).drawImage(video, 0, 0, width, height);
+  return new VideoFrame(canvas, { timestamp: 0 });
+}
+
+function onFrame(_, metadata) {
+  const video = $("video");
+  pendingFrame = null;
+  if (!video.srcObject) return;
+  pendingFrame = video.requestVideoFrameCallback(onFrame);
+  const now = performance.now(), origin = performance.timeOrigin;
+  const skipped = presented && metadata.presentedFrames > presented ? metadata.presentedFrames - presented - 1 : 0;
+  presented = metadata.presentedFrames;
+  try {
+    const frame = makeFrame(video, video.videoWidth & ~1, video.videoHeight & ~1);
+    worker.postMessage({ frame, time: origin + pageClock.time(now, metadata), skipped, id: sourceID }, [frame]);
+  } catch (error) { show("encoder", error.message, false); }
+}
+
+// MARK: Camera
+
+let track = null, trackStarted = 0, frameRate = 60;
+
+/// Changes of the camera run one after another, whatever asks for them.
+let cameraWork = Promise.resolve();
+function changeCamera(change) {
+  const work = cameraWork.then(change);
+  cameraWork = work.catch(() => {});
+  return work;
+}
+
+/// What the Mac wants, and what the camera has now. The size is remembered for the next start.
+let wanted = { height: 1080, fps: 60 }, wantsLock = false, wantsZoom = 1;
+try {
+  const { height, fps, picture } = JSON.parse(memory.get("stream"));
+  if (height > 0 && fps > 0) wanted = { height, fps, picture };
+} catch { /* the first start */ }
+let opened = null, isLocked = false, isSettling = false;
+
+/// Brings the camera to the latest wishes. Orders that come meanwhile need only one more round, however many they are.
+function settle() {
+  if (isSettling) return;
+  isSettling = true;
+  changeCamera(async () => {
+    isSettling = false;
+    if (!track) return;
+    if (!isAsWanted()) {
+      // The connection stays.
+      await stopCamera();
+      await startCamera();
+    }
+    await applyZoom();
+    await applyLock();
+  }).catch(giveUp);
+}
+
+/// The Mac gives up what the camera did not grant, so the camera may already be right.
+function isAsWanted() {
+  const { height, fps, picture } = wanted;
+  if (opened && opened.height === height && opened.fps === fps && opened.picture === picture) return true;
+  const video = $("video"), isRight = Math.min(video.videoWidth, video.videoHeight) === height && Math.abs(frameRate - fps) < 5;
+  if (isRight) opened = { ...wanted };
+  return isRight;
+}
+
+const LOCKS = { exposureMode: "continuous", focusMode: "continuous", whiteBalanceMode: "continuous" };
+const lockable = () => {
+  const can = track && track.getCapabilities ? track.getCapabilities() : {};
+  return Object.keys(LOCKS).filter(name => (can[name] || []).includes("manual"));
+};
+/// New constraints replace all earlier ones, so size, rate, zoom and lock always go together.
+let lockWish = null, zoomWish = null;
+function applyWishes() {
+  const { advanced, ...basic } = track.getConstraints();
+  return track.applyConstraints({ ...basic, advanced: [lockWish, zoomWish].filter(Boolean) });
+}
+
+/// What the Mac may choose. Undefined when this browser cannot zoom.
+function currentZoom() {
+  const can = track && track.getCapabilities ? track.getCapabilities().zoom : null;
+  if (!can || !(can.max > can.min)) return undefined;
+  return { factor: track.getSettings().zoom || 1, min: can.min, max: can.max };
+}
+function showZoom() {
+  const zoom = currentZoom();
+  worker.postMessage({ zoom });
+  show("zoom", zoom ? `${zoom.factor.toFixed(1)}×` : "Not supported by this browser", Boolean(zoom));
+}
+async function applyZoom() {
+  const now = currentZoom();
+  if (!now) return;
+  const factor = Math.min(Math.max(wantsZoom, now.min), now.max);
+  if (Math.abs(factor - now.factor) < 0.01) return;
+  zoomWish = { zoom: factor };
+  try { await applyWishes(); showZoom(); } catch (error) { tell({ zoom_failed: error.message }); }
+}
+
+/// A camera that has just started needs a moment to find the right exposure.
+async function applyLock() {
+  const names = lockable();
+  if (!names.length || isLocked === wantsLock) return;
+  if (wantsLock) await new Promise(resolve => setTimeout(resolve, Math.max(trackStarted + 1500 - performance.now(), 0)));
+  if (isSettling) return;
+  const locked = wantsLock;
+  try {
+    lockWish = Object.fromEntries(names.map(name => [name, locked ? "manual" : LOCKS[name]]));
+    await applyWishes();
+    // Exposure matters most: without it the picture still changes.
+    isLocked = locked && names.includes("exposureMode");
+    worker.postMessage({ isLocked });
+    show("lock", isLocked ? "Locked" : "Unlocked", true);
+  } catch (error) { show("lock", error.message, false); }
+}
+
+async function keepAwake() {
+  if (!("wakeLock" in navigator)) return show("awake", "Not supported, turn off Auto-Lock", false);
+  try { await navigator.wakeLock.request("screen"); show("awake", "Yes", true); }
+  catch { show("awake", "No, turn off Auto-Lock", false); }
+}
+// The system releases the lock whenever the page is hidden.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  if (track) keepAwake(); else if (!needsTap) run();
+});
+
+/// Asked for 60 fps only as a wish, a browser may give 30 although the camera can do more. So it is a demand first.
+async function openCamera() {
+  const open = (width, height, frameRate) => navigator.mediaDevices.getUserMedia({
+    audio: false, video: { facingMode: { ideal: "environment" }, width, height, frameRate }
+  });
+  const { height: size, fps, picture } = wanted;
+  if (fps > 30) {
+    for (const height of size > 720 && picture !== "sharp" ? [size, 720] : [size]) {
+      const width = height * 16 / 9;
+      try {
+        const stream = await open({ min: width, ideal: width }, { min: height, ideal: height }, { min: 50, ideal: fps });
+        // Some browsers accept the demand and still give less.
+        const granted = stream.getVideoTracks()[0].getSettings().frameRate;
+        if (!granted || granted >= 50) return stream;
+        stream.getTracks().forEach(item => item.stop());
+      } catch (error) {
+        if (error.name === "NotAllowedError") throw error;
+      }
+    }
+  }
+  // More frames than wanted would only make the phone warm.
+  const width = { ideal: size * 16 / 9 }, height = { ideal: size };
+  try { return await open(width, height, { ideal: fps, max: fps }); } catch (error) {
+    if (error.name !== "OverconstrainedError") throw error;
+    return open(width, height, { ideal: fps });
+  }
+}
+
+/// Returns when the camera is really free: phones do not open one camera twice.
+async function stopCamera() {
+  const video = $("video");
+  if (track) { track.onended = null; track.stop(); }
+  track = null;
+  video.srcObject = null;
+  if (pendingFrame !== null) video.cancelVideoFrameCallback(pendingFrame);
+  pendingFrame = null;
+  const id = ++sourceID;
+  await new Promise(resolve => { stopWaiters.set(id, resolve); worker.postMessage({ stop: id }); });
+}
+
+async function startCamera() {
+  if (!navigator.mediaDevices) throw new DOMException("The page is not open over HTTPS", "NotSupportedError");
+  const video = $("video");
+  if (!video.requestVideoFrameCallback) throw new DOMException("This browser is too old", "NotSupportedError");
+  show("camera", "Waiting for permission…");
+  opened = { ...wanted };
+  const stream = await openCamera();
+  track = stream.getVideoTracks()[0];
+  video.srcObject = stream;
+  await video.play();
+  frameRate = Math.round(track.getSettings().frameRate) || 30;
+  const limit = track.getCapabilities && track.getCapabilities().frameRate;
+  show("rate", `${frameRate} fps${limit && limit.max ? `, camera limit ${Math.round(limit.max)}` : ""}`, frameRate >= 50);
+  trackStarted = performance.now();
+  isLocked = false;
+  lockWish = zoomWish = null;
+  worker.postMessage({ isLocked });
+  showZoom();
+  tell({ zoom: JSON.stringify(currentZoom() || "none"), granted_fps: frameRate, limit_fps: limit && limit.max || "", wanted: `${wanted.height}p${wanted.fps}`, video: `${video.videoWidth}x${video.videoHeight}`,
+         camera: track.label, lockable: lockable().join(" ") || "nothing" });
+  track.onended = () => giveUp(new Error("Stopped by the system"));
+  show("lock", lockable().includes("exposureMode") ? "Unlocked" : "Not supported by this browser", lockable().includes("exposureMode"));
+  await startSource();
+  keepAwake();
+  settle();
+}
+
+// MARK: Everything starts by itself and keeps trying
+
+let needsTap = false, isStarting = false, nextTry = null;
+
+async function run() {
+  clearTimeout(nextTry);
+  if (isStarting) return;
+  isStarting = true;
+  try {
+    await changeCamera(async () => { if (!track) await startCamera(); });
+    if (code) {
+      worker.postMessage({ connect: { url: `wss://${location.host}/socket`, page: pageVersion, code, hello: { version: 1, deviceID, name: deviceName } } });
+    } else {
+      show("socket", "Enter the code", false);
+      askForCode();
+    }
+  } catch (error) { await giveUp(error); }
+  isStarting = false;
+}
+
+/// Without a picture the camera must not look connected on the Mac.
+async function giveUp(error) {
+  await changeCamera(stopCamera);
+  worker.postMessage({ disconnect: true });
+  for (const id of ["rate", "capture", "lock", "zoom"]) show(id, "–");
+  const isForbidden = error.name === "NotAllowedError";
+  tell({ camera_lost: error.message });
+  show("camera", isForbidden ? "No permission" : error.message, false);
+  if (isForbidden) return waitForTap("Allow the camera, then tap anywhere.");
+  clearTimeout(nextTry);
+  if (error.name !== "NotSupportedError") nextTry = setTimeout(() => { if (!document.hidden) run(); }, 3000);
+}
+
+/// Nobody looks at a phone that works. A page cannot turn the screen off, and the camera would stop with it, but black
+/// pixels hardly shine and nothing has to be drawn. A tap shows the status for a while.
+let isJoined = false, darkTimer = null;
+function showStatus() {
+  setDark(false);
+  clearTimeout(darkTimer);
+  if (isJoined && !needsTap) darkTimer = setTimeout(setDark, 10000, true);
+}
+function setDark(isDark) {
+  $("dark").hidden = !isDark;
+  document.body.classList.toggle("dark", isDark);
+  tell({ dark: isDark });
+}
+
+function waitForTap(text = "Tap anywhere to try again.") {
+  needsTap = true;
+  showStatus();
+  $("hint").textContent = text;
+  $("hint").hidden = false;
+}
+document.addEventListener("click", () => {
+  if (!needsTap) return showStatus();
+  needsTap = false;
+  $("hint").hidden = true;
+  run();
+});
+run();
+</script>
+</body>
+</html>
