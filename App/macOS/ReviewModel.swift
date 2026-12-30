@@ -59,13 +59,13 @@ final class ReviewModel {
     var active: Camera? { cameras.first { $0.id == activeCamID } }
     var shownCameras: [Camera] { showsOnlyActive ? cameras.filter { $0.id == activeCamID } : cameras }
 
-    /// The part of the shot that every camera has, with its offset applied.
-    var range: ClosedRange<Int64> {
-        let spans = cameras.map { $0.track.span(alignment: overlay($0.id).alignment) }
-        let start = spans.map(\.lowerBound).max() ?? 0
-        let end = spans.map(\.upperBound).min() ?? 0
-        return start...max(start, end)
-    }
+    /// The time around the trigger that was asked for.
+    @ObservationIgnored private var window: ClosedRange<Int64> = 0...0
+
+    /// Also the parts that a camera has missed, because it came late or left early: it stands still there.
+    var range: ClosedRange<Int64> { CameraTrack.range(of: cameras.map(span), window: window) }
+
+    private func span(_ camera: Camera) -> ClosedRange<Int64> { camera.track.span(alignment: overlay(camera.id).alignment) }
 
     func overlay(_ camID: String) -> CameraOverlay { overlays.cameras[camID] ?? CameraOverlay() }
 
@@ -95,6 +95,8 @@ final class ReviewModel {
                 player.actionAtItemEnd = .pause
                 return Camera(info: info, track: track, movie: movie, player: player)
             }
+            func ns(_ seconds: Double) -> Int64 { Int64(min(max(seconds, 0), 3600) * 1_000_000_000) }
+            window = -ns(manifest.preSeconds)...ns(manifest.postSeconds)
             shot = folder
             zooms = [:]
             self.overlays = overlays
@@ -177,7 +179,9 @@ final class ReviewModel {
     func step(_ count: Int) {
         pause()
         guard let active else { return }
-        show(active.track.time(steppingFrom: time, by: count, alignment: overlay(active.id).alignment))
+        let next = active.track.time(steppingFrom: time, by: count, alignment: overlay(active.id).alignment)
+        // Where this camera has nothing more, its nearest frame may lie in the other direction.
+        if count > 0 ? next > time : next < time { show(next) }
     }
 
     func togglePlay() { isPlaying ? pause() : play() }
@@ -198,14 +202,24 @@ final class ReviewModel {
             }
             guard !Task.isCancelled else { return }
             let hostStart = HostClock.nowNs + 100_000_000
-            for camera in cameras {
-                let position = camera.track.fileTimeNs(ofFrame: frame(camera))
-                camera.player.setRate(rate, time: CMTime(value: position, timescale: 1_000_000_000),
-                                      atHostTime: CMTime(value: hostStart, timescale: 1_000_000_000))
+            // A camera that has nothing yet waits for its first frame, and one that has ended stays at its last.
+            var waiting = cameras.filter { span($0).upperBound > start }
+            @MainActor func startCameras() {
+                waiting.removeAll { camera in
+                    let begin = max(span(camera).lowerBound, start)
+                    let host = hostStart + Int64(Double(begin - start) / Double(rate))
+                    guard host - HostClock.nowNs <= 100_000_000 else { return false }
+                    let index = camera.track.frameIndex(at: begin, alignment: overlay(camera.id).alignment)
+                    camera.player.setRate(rate, time: CMTime(value: camera.track.fileTimeNs(ofFrame: index), timescale: 1_000_000_000),
+                                          atHostTime: CMTime(value: host, timescale: 1_000_000_000))
+                    return true
+                }
             }
+            startCameras()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(33))
                 guard !Task.isCancelled else { return }
+                startCameras()
                 let elapsed = max(HostClock.nowNs - hostStart, 0)
                 time = min(start + Int64(Double(elapsed) * Double(rate)), range.upperBound)
                 if time >= range.upperBound { return pause() }

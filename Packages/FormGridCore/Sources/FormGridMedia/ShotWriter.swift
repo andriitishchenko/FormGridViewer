@@ -1,3 +1,4 @@
+#if os(macOS)
 import AVFoundation
 import FormGridCore
 
@@ -163,3 +164,4 @@ public struct ShotWriter: Sendable {
         guard writer.status == .completed else { throw writer.error ?? MediaError("File was not finished") }
     }
 }
+#endif

@@ -15,8 +15,12 @@ final class CameraModel {
 
     init() {
         let defaults = UserDefaults.standard
-        let deviceID = defaults.string(forKey: "deviceID") ?? UUID().uuidString
+        // The backup of another iPhone brings its ID along, and two phones with one ID would push each other out.
+        let phone = UIDevice.current.identifierForVendor?.uuidString, storedPhone = defaults.string(forKey: "vendorID")
+        let isCopy = phone != nil && storedPhone != nil && phone != storedPhone
+        let deviceID = (isCopy ? nil : defaults.string(forKey: "deviceID")) ?? UUID().uuidString
         defaults.set(deviceID, forKey: "deviceID")
+        if let phone { defaults.set(phone, forKey: "vendorID") }
         link = CameraLink(deviceID: deviceID, name: UIDevice.current.name) { [weak self] state in
             Task { @MainActor in self?.changed(to: state) }
         } onCommand: { [weak self] command in

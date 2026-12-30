@@ -48,6 +48,9 @@ public struct FrameRing: Sendable {
         return true
     }
 
+    /// Keeps `pinned` and `takeStarts`.
+    public mutating func removeAll() { frames = [] }
+
     private mutating func trim(newest: Int64) {
         let horizon = min(newest - durationNs, takeStarts.values.min() ?? .max)
         guard let first = frames.first, first.hubNs < horizon else { return }

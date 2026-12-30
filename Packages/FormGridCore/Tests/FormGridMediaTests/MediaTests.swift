@@ -223,6 +223,91 @@ private func greenness(_ image: CGImage, y: Int) -> Int {
         #expect(await waitUntil { hub.channels[0].snapshot().deviceName == "Phone b" && hub.channels[0].snapshot().bufferMs > 300 })
     }
 
+    @Test func newPhoneDoesNotInheritVideo() async throws {
+        let code = PairingCode.random()
+        // Every place belongs to a phone; only two of them are here.
+        let hub = try await startHub(code: code, owners: ["a", "b", "x", "y", "z"])
+        let a = try FakePhone(id: "a"), b = try FakePhone(id: "b"), new = try FakePhone(id: "new")
+        defer { [a, b, new].forEach { $0.stop() }; hub.stop() }
+        a.connect(hub, code: code)
+        b.connect(hub, code: code)
+        #expect(await waitUntil { hub.channels[0].snapshot().bufferMs > 1500 && hub.channels[1].snapshot().bufferMs > 500 })
+        // The video of a phone that has left stays until the take is over, so the new one gets the next place.
+        let take = hub.beginTake(from: 0)
+        a.link.stop()
+        #expect(await waitUntil { !hub.channels[0].snapshot().isOnline })
+        new.connect(hub, code: code)
+        #expect(await waitUntil { hub.channels[2].snapshot().deviceName == "Phone new" })
+        #expect(hub.channels[0].snapshot().bufferMs > 1500)
+        new.link.stop()
+        #expect(await waitUntil { !hub.channels[2].snapshot().isOnline })
+        hub.endTake(take)
+        let other = try FakePhone(id: "other")
+        defer { other.stop() }
+        other.connect(hub, code: code)
+        #expect(await waitUntil { hub.channels[0].snapshot().deviceName == "Phone other" })
+        #expect(hub.channels[0].snapshot().bufferMs < 1000)
+    }
+
+    @Test func placesWithVideoOfATakeAreNotGivenAway() async throws {
+        let code = PairingCode.random()
+        let hub = try await startHub(code: code)
+        let phones = try (0..<HubServer.cameraCount).map { try FakePhone(id: "\($0)", width: 320, height: 240) }
+        let new = try FakePhone(id: "new", width: 320, height: 240)
+        defer { (phones + [new]).forEach { $0.stop() }; hub.stop() }
+        for phone in phones { phone.connect(hub, code: code) }
+        #expect(await waitUntil { hub.channels.allSatisfy { $0.snapshot().bufferMs > 300 } })
+        let take = hub.beginTake(from: 0)
+        phones.forEach { $0.link.stop() }
+        #expect(await waitUntil { !hub.channels.contains { $0.snapshot().isOnline } })
+        new.connect(hub, code: code)
+        try await Task.sleep(for: .seconds(2))
+        #expect(!hub.channels.contains { $0.snapshot().isOnline })
+        // Nobody has to touch the phone.
+        hub.endTake(take)
+        #expect(await waitUntil { hub.channels.contains { $0.snapshot().isOnline && $0.snapshot().deviceName == "Phone new" } })
+    }
+
+    /// Whatever a paired device sends, the app must go on.
+    @Test func hostileNumbersDoNoHarm() async throws {
+        let code = PairingCode.random()
+        let hub = try await startHub(code: code)
+        defer { hub.stop() }
+        final class Link: MessageLink {
+            let onPing: @Sendable (Int64) -> Void
+            init(_ onPing: @escaping @Sendable (Int64) -> Void) { self.onPing = onPing }
+            func send(_ message: WireMessage) { if case .ping(let sent) = message { onPing(sent) } }
+            func close() {}
+            func closeAfterSending() {}
+        }
+        final class Box: @unchecked Sendable { var camera: HubServer.Browser?; var pings = 0 }
+        let box = Box()
+        let link = Link { sent in
+            let now = HostClock.nowNs
+            // Each question takes one answer.
+            let (received, replied) = [(Int64.min, Int64.max), (now, now), (.max, .min), (now, now)][box.pings % 4]
+            box.pings += 1
+            box.camera?.receive(.pong(hubSentNs: sent, cameraReceivedNs: received, cameraSentNs: replied))
+            // Never asked.
+            box.camera?.receive(.pong(hubSentNs: .min, cameraReceivedNs: 0, cameraSentNs: 0))
+        }
+        let camera = hub.join(link, hello: Hello(deviceID: "x", name: String(repeating: "n", count: 5000)))
+        box.camera = camera
+        camera.receive(.format(VideoFormat(codec: .h264, width: .max, height: -1, parameterSets: [])))
+        camera.receive(.format(VideoFormat(codec: .h264, width: 640, height: 360, parameterSets: [])))
+        #expect(await waitUntil { hub.channels[0].snapshot().clockOffsetNs != nil })
+        for (index, time) in [(UInt64(0), Int64.min), (.max, .max), (0, HostClock.nowNs + 3_600_000_000_000), (.max, HostClock.nowNs), (1, HostClock.nowNs + 1)] {
+            camera.receive(.frame(WireFrame(index: index, ptsNs: time, isKeyframe: true, data: Data([0]))))
+        }
+        camera.receive(.status(CameraStatus(captureFPS: 7)))
+        #expect(await waitUntil { hub.channels[0].snapshot().status.captureFPS == 7 })
+        let info = hub.channels[0].snapshot(), frames = hub.channels[0].frames(after: .min, through: .max)
+        #expect(info.deviceName?.count == 64 && info.width == 640)
+        #expect(abs(info.clockOffsetNs ?? .max) < 1_000_000_000)
+        // Only the two with a possible time.
+        #expect(frames.count == 2)
+    }
+
     @Test func extraCameraIsRejected() async throws {
         let code = PairingCode.random()
         let hub = try await startHub(code: code)
@@ -381,6 +466,7 @@ func loadRunningApp() async throws {
     #expect(try player.picture(camID: "cam_1") == nil)
     let camera = try TestCamera(number: 1, width: 640, height: 360, fps: 30)
     defer { camera.stop() }
+    #expect(TestCamera.isTestCamera(deviceID: camera.deviceID) && !TestCamera.isTestCamera(deviceID: UUID().uuidString))
     try camera.connect(to: hub, code: code)
     var picture: CGImage?
     #expect(await waitUntil { picture = try? player.picture(camID: "cam_1"); return picture != nil })

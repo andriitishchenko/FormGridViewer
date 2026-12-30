@@ -131,6 +131,10 @@ public struct CameraAlignment: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey { case frameOffset = "frame_offset", msOffset = "ms_offset" }
+
+    /// A damaged file may hold any number. An hour is longer than every take.
+    fileprivate var frames: Int { min(max(frameOffset, -1_000_000), 1_000_000) }
+    fileprivate var shiftNs: Int64 { Int64(min(max(msOffset, -3_600_000), 3_600_000) * 1_000_000) }
 }
 
 /// Frame times of one saved camera, relative to the trigger.
@@ -147,7 +151,7 @@ public struct CameraTrack: Equatable, Sendable {
 
     /// Frame shown at shot time `time`. A positive offset shows a later moment of this camera.
     public func frameIndex(at time: Int64, alignment: CameraAlignment = CameraAlignment()) -> Int {
-        let target = time + Int64(alignment.msOffset * 1_000_000)
+        let target = time + alignment.shiftNs
         let next = timesNs.firstIndex { $0 > target } ?? timesNs.count
         let nearest: Int
         if next == 0 {
@@ -157,23 +161,32 @@ public struct CameraTrack: Equatable, Sendable {
         } else {
             nearest = target - timesNs[next - 1] <= timesNs[next] - target ? next - 1 : next
         }
-        return min(max(nearest + alignment.frameOffset, 0), timesNs.count - 1)
+        return min(max(nearest + alignment.frames, 0), timesNs.count - 1)
     }
 
     /// Shot times at which this camera has its own frame to show. Outside of them it would stand still.
     public func span(alignment: CameraAlignment) -> ClosedRange<Int64> {
         let last = timesNs.count - 1
-        let shift = Int64(alignment.msOffset * 1_000_000)
-        let start = timesNs[min(max(-alignment.frameOffset, 0), last)] - shift
-        let end = timesNs[max(last - max(alignment.frameOffset, 0), 0)] - shift
+        let shift = alignment.shiftNs
+        let start = timesNs[min(max(-alignment.frames, 0), last)] - shift
+        let end = timesNs[max(last - max(alignment.frames, 0), 0)] - shift
         return start...max(start, end)
+    }
+
+    /// The part of a take to look through: everything that any camera has within `window`, and what all of them have around it.
+    /// Outside of its own span a camera stands still.
+    public static func range(of spans: [ClosedRange<Int64>], window: ClosedRange<Int64>) -> ClosedRange<Int64> {
+        guard let first = spans.map(\.lowerBound).min(), let last = spans.map(\.upperBound).max() else { return 0...0 }
+        let any = window.overlaps(first...last) ? (first...last).clamped(to: window) : first...last
+        guard let start = spans.map(\.lowerBound).max(), let end = spans.map(\.upperBound).min(), start <= end else { return any }
+        return min(start, any.lowerBound)...max(end, any.upperBound)
     }
 
     /// Shot time that puts this camera `count` frames away from the one shown at `time`.
     public func time(steppingFrom time: Int64, by count: Int, alignment: CameraAlignment) -> Int64 {
         let unshifted = CameraAlignment(msOffset: alignment.msOffset)
         let index = min(max(frameIndex(at: time, alignment: unshifted) + count, 0), timesNs.count - 1)
-        return timesNs[index] - Int64(alignment.msOffset * 1_000_000)
+        return timesNs[index] - alignment.shiftNs
     }
 
     /// Position in the video file that shows frame `index`. Aims at the middle of the frame, so rounding

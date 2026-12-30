@@ -97,13 +97,13 @@ public final class HubServer: @unchecked Sendable {
         }
     }
 
-    /// Every camera gets the settings now, and again whenever it connects.
+    /// Every camera gets the settings now, and again whenever it connects. Another picture waits for the end of a take,
+    /// because a browser has to open its camera again for it.
     public func apply(_ settings: CameraSettings) {
         queue.async { [self] in
             guard settings != self.settings else { return }
-            let isNewPicture = settings.picture != self.settings.picture
             self.settings = settings
-            if isNewPicture { sessions.values.filter(\.isBrowser).forEach { planner.forget($0.deviceID) } }
+            if takes.isEmpty { planner.forgetBrowsers(without: settings.picture) }
             sessions.values.filter { $0.slot != nil }.forEach(sendSettings)
         }
     }
@@ -129,7 +129,12 @@ public final class HubServer: @unchecked Sendable {
 
     public func endTake(_ id: UUID) {
         channels.forEach { $0.endTake(id) }
-        queue.async { [self] in takes.remove(id) }
+        queue.async { [self] in
+            takes.remove(id)
+            guard takes.isEmpty else { return }
+            planner.forgetBrowsers(without: settings.picture)
+            sessions.values.filter { $0.isBrowser && $0.slot != nil && planner.target(of: $0.deviceID) == nil }.forEach(sendSettings)
+        }
     }
 
     /// Frees the place of a camera that will not come back. Does nothing while it is connected or a take is being recorded.
@@ -269,7 +274,9 @@ public final class HubServer: @unchecked Sendable {
         guard let slot = session.slot else { return }
         let channel = channels[slot]
         switch message {
-        case .format(let format): channel.set(format: format)
+        case .format(let format):
+            guard 1...16_384 ~= format.width, 1...16_384 ~= format.height else { return }
+            channel.set(format: format)
         case .frame(let frame):
             session.lastFrame = .now()
             channel.add(frame, arrivalNs: now)
@@ -295,6 +302,8 @@ public final class HubServer: @unchecked Sendable {
             }
         case .trigger: onTrigger()
         case .pong(let sent, let received, let replied):
+            // Only an answer to a question tells the time.
+            guard session.unanswered.contains(sent) else { return }
             session.unanswered.removeAll { $0 <= sent }
             if channel.addClockSample(hubSent: sent, cameraReceived: received, cameraSent: replied, hubReceived: now) {
                 session.clockReady = true
@@ -307,6 +316,10 @@ public final class HubServer: @unchecked Sendable {
 
     private func register(_ hello: Hello, _ session: Session) {
         guard session.slot == nil else { return }
+        // The name goes to the session log every second.
+        var hello = hello
+        hello.name = String(hello.name.prefix(64))
+        hello.deviceID = String(hello.deviceID.prefix(128))
         func reject(_ reason: String) {
             session.link?.send(.command(.reject(reason: reason)))
             session.link?.closeAfterSending()
@@ -329,18 +342,23 @@ public final class HubServer: @unchecked Sendable {
                 }
             }
             slot = own
-        } else if let free = owners.firstIndex(of: nil) ?? owners.indices.first(where: { !busy.contains($0) }) {
+        } else if let free = owners.firstIndex(of: nil)
+                    ?? owners.indices.first(where: { !busy.contains($0) && !channels[$0].hasVideoOfTake }) {
             slot = free
+        } else if busy.count < Self.cameraCount {
+            // The video of a camera that has left belongs to a take. The new one tries again by itself until it is saved.
+            return end(session)
         } else {
             return reject("\(Self.cameraCount) cameras are already connected")
         }
-        if owners[slot] != hello.deviceID {
+        let isNewOwner = owners[slot] != hello.deviceID
+        if isNewOwner {
             owners[slot] = hello.deviceID
             onOwnersChanged(owners)
         }
         session.slot = slot
         session.deviceID = hello.deviceID
-        channels[slot].attach(name: hello.name)
+        channels[slot].attach(name: hello.name, isNewOwner: isNewOwner)
         if session.isBrowser { _ = planner.connect(hello.deviceID, picture: settings.picture, now: HostClock.nowNs) }
         sendSettings(to: session)
     }

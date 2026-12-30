@@ -154,7 +154,8 @@ private func accepts(_ certificate: Data, root: Data, host: String) -> Bool {
     let states = OSAllocatedUnfairLock(initialState: [WebServer.State]())
     let hub = HubServer(name: "test", code: PairingCode("ABCD2345")!)
     let server = WebServer(page: Data("page".utf8), folder: folder, code: PairingCode("ABCD2345")!, hub: hub, port: port,
-                           findHosts: { ["localhost"] }) { state in states.withLock { $0.append(state) } }
+                           // A public address is not covered by the certificate.
+                           findHosts: { ["203.0.113.5", "localhost"] }) { state in states.withLock { $0.append(state) } }
     defer { server.stop() }
     func waitUntilRunning() async throws -> WebServer.Address? {
         for _ in 0..<250 {
@@ -283,8 +284,27 @@ private func greet(_ socket: URLSessionWebSocketTask, code: PairingCode, id: Str
         let long = String(repeating: "x", count: 5_000)
         try await second.send(.data(WireMessage.status(CameraStatus(diagnostics: ["agent": long, long: "y"])).encoded()))
         try await wait { setup.hub.channels[1].snapshot().status.diagnostics == ["agent": String(long.prefix(200))] }
-        first.cancel()
+
+        // A browser that was away gets the new picture too.
+        #expect(try await commands(first, 1) == [#"{"reload":{}}"#])
         second.cancel()
+        try await wait { !setup.hub.channels[1].snapshot().isOnline }
+        setup.hub.apply(CameraSettings(isLocked: true, picture: .smooth))
+        #expect(try await commands(first, 2) == [wanted[0], stream("smooth")])
+        let again = setup.open()
+        try await greet(again, code: setup.code, id: "b")
+        #expect(try await commands(again, 2) == [wanted[0], stream("smooth")])
+        // During a take only the lock changes. The picture follows when the last take ends.
+        let takes = [setup.hub.beginTake(from: 0), setup.hub.beginTake(from: 0)]
+        setup.hub.apply(CameraSettings(isLocked: false, picture: .sharp))
+        #expect(try await commands(first, 2) == [#"{"setLocked":{"_0":false}}"#, stream("smooth")])
+        setup.hub.endTake(takes[0])
+        setup.hub.apply(CameraSettings(isLocked: true, picture: .sharp))
+        #expect(try await commands(first, 2) == [wanted[0], stream("smooth")])
+        setup.hub.endTake(takes[1])
+        #expect(try await commands(first, 2) == wanted)
+        first.cancel()
+        again.cancel()
     }
 
     /// Only a camera that says what it can do gets the zoom, and it gets it again after coming back.

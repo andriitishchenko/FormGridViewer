@@ -5,7 +5,9 @@ import Network
 /// A camera without a phone: films a synthetic picture and sends it to the hub as the iPhone app does.
 public final class TestCamera: Sendable {
     public let number: Int
-    public var deviceID: String { "test-camera-\(number)" }
+    public var deviceID: String { Self.prefix + "\(number)" }
+    private static let prefix = "test-camera-"
+    public static func isTestCamera(deviceID: String) -> Bool { deviceID.hasPrefix(prefix) }
     private let link: CameraLink
     private let camera: SyntheticCamera
 
@@ -13,7 +15,7 @@ public final class TestCamera: Sendable {
         final class Counter: @unchecked Sendable { var index: UInt64 = 0 }
         let counter = Counter()
         self.number = number
-        let link = CameraLink(deviceID: "test-camera-\(number)", name: "Test Camera \(number)") { _ in } onCommand: { _ in }
+        let link = CameraLink(deviceID: Self.prefix + "\(number)", name: "Test Camera \(number)") { _ in } onCommand: { _ in }
         // Used only on the queue of the synthetic camera.
         nonisolated(unsafe) let encoder = try VideoEncoder(width: width, height: height, fps: fps) { format, frame in
             link.send(frame, format: format)

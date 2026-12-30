@@ -60,6 +60,8 @@ struct ReviewView: View {
         } message: {
             Text("Video from all cameras and the drawings of a take are removed together.")
         }
+        // The list keeps selected takes that are gone.
+        .onChange(of: model.shots) { selection.formIntersection(model.shots) }
         .onChange(of: lastShot) { model.reload(root: root) }
         .alert("Error", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("Close") {}

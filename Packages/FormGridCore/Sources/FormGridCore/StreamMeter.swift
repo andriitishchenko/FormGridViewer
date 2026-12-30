@@ -11,7 +11,8 @@ public struct StreamMeter: Sendable {
 
     public mutating func add(index: UInt64, hubNs: Int64, arrivalNs: Int64) {
         received += 1
-        if let lastIndex, index > lastIndex + 1 { dropped += Int(index - lastIndex - 1) }
+        // Limited, because a faulty camera may send any number.
+        if let lastIndex, index > lastIndex { dropped = min(dropped + Int(min(index - lastIndex - 1, 1_000_000_000)), 1_000_000_000) }
         lastIndex = index
         // Interarrival jitter as defined by RFC 3550.
         let transit = arrivalNs - hubNs

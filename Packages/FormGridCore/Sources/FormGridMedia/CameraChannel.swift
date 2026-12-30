@@ -42,8 +42,13 @@ public final class CameraChannel: @unchecked Sendable {
         ring = FrameRing(durationNs: bufferNs)
     }
 
-    func attach(name: String) {
+    /// `isNewOwner`: another phone has taken over the place, and the video of the one before must not look like its own.
+    func attach(name: String, isNewOwner: Bool) {
         lock.withLock {
+            if isNewOwner {
+                ring.removeAll()
+                meter = StreamMeter()
+            }
             deviceName = name
             isOnline = true
             // The phone may have restarted, so its old clock offset is worthless.
@@ -72,6 +77,14 @@ public final class CameraChannel: @unchecked Sendable {
             limit = nil
             queueNs = 0
             awaitsKeyframe = true
+        }
+    }
+
+    /// Whether a take that is being recorded needs video from this place.
+    var hasVideoOfTake: Bool {
+        lock.withLock {
+            guard let start = ring.takeStarts.values.min(), let last = ring.frames.last else { return false }
+            return last.hubNs >= start
         }
     }
 
@@ -112,9 +125,13 @@ public final class CameraChannel: @unchecked Sendable {
         }
     }
 
+    /// No frame is this far from the moment it arrives, unless its camera sends wrong times.
+    private static let farthestNs: Int64 = 60_000_000_000
+
     func add(_ frame: WireFrame, arrivalNs: Int64) {
         lock.withLock {
-            guard let format, let hubNs = clock.hubTime(forCameraTime: frame.ptsNs) else { return }
+            guard let format, let hubNs = clock.hubTime(forCameraTime: frame.ptsNs),
+                  (arrivalNs - Self.farthestNs...arrivalNs + Self.farthestNs).contains(hubNs) else { return }
             meter.add(index: frame.index, hubNs: hubNs, arrivalNs: arrivalNs)
             if awaitsKeyframe && !frame.isKeyframe { return }
             awaitsKeyframe = false

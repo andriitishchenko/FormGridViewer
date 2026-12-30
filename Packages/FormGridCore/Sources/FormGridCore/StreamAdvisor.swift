@@ -83,7 +83,7 @@ struct StreamAdvisor: Sendable {
     private static let shareWaitNs = 10 * second
     private static let longestWaitNs = 3600 * second
 
-    private let picture: PictureMode?
+    let picture: PictureMode?
     private var steps: [Step]
     private var step = 0
     /// Half at first: nobody knows yet whether the network is a fast or an old one.
@@ -306,8 +306,13 @@ public struct StreamPlanner: Sendable {
         return advisor.target
     }
 
-    /// Forgets what was learned about a camera, for example because the user wants another picture.
+    /// Forgets what was learned about a camera.
     public mutating func forget(_ id: String) { advisors[id] = nil }
+
+    /// The user wants another picture from browsers. Also the ones that are away now must not come back with the old one.
+    public mutating func forgetBrowsers(without picture: PictureMode) {
+        advisors = advisors.filter { $0.value.picture == nil || $0.value.picture == picture }
+    }
 
     public func target(of id: String) -> StreamTarget? { advisors[id]?.target }
     public func limit(of id: String) -> StreamLimit? { advisors[id]?.limit }

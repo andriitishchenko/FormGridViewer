@@ -29,7 +29,11 @@ public struct ClockEstimator: Sendable {
 
     public init() {}
 
+    /// Far more than any clock shows, and calculations with it do not overflow.
+    private static let sane = -Int64.max / 4...Int64.max / 4
+
     public mutating func add(hubSent: Int64, cameraReceived: Int64, cameraSent: Int64, hubReceived: Int64) {
+        guard [hubSent, cameraReceived, cameraSent, hubReceived].allSatisfy(Self.sane.contains) else { return }
         let roundTrip = (hubReceived - hubSent) - (cameraSent - cameraReceived)
         guard roundTrip >= 0 else { return }
         received += 1
@@ -50,6 +54,7 @@ public struct ClockEstimator: Sendable {
     }
 
     public func hubTime(forCameraTime time: Int64) -> Int64? {
-        offsetNs.map { time - $0 }
+        guard Self.sane.contains(time) else { return nil }
+        return offsetNs.map { time - $0 }
     }
 }

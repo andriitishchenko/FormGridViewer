@@ -214,7 +214,9 @@ final class StandModel {
 
         final class Owner: @unchecked Sendable { weak var model: StandModel? }
         let owner = Owner()
-        let savedOwners = (defaults.stringArray(forKey: "owners") ?? []).map { $0.isEmpty ? nil : $0 }
+        let savedOwners = (defaults.stringArray(forKey: "owners") ?? [])
+            // A test camera ends with the app that made it.
+            .map { $0.isEmpty || TestCamera.isTestCamera(deviceID: $0) ? nil : $0 }
         owners = (0..<HubServer.cameraCount).map { $0 < savedOwners.count ? savedOwners[$0] : nil }
         cameraNames = defaults.dictionary(forKey: "cameraNames") as? [String: String] ?? [:]
         deviceNames = defaults.dictionary(forKey: "deviceNames") as? [String: String] ?? [:]

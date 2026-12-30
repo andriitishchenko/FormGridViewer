@@ -92,6 +92,17 @@ private func ring(seconds: Int64, frames count: Int) -> FrameRing {
         #expect(clock.hubTime(forCameraTime: offset + 5) == 5)
     }
 
+    @Test func ignoresImpossibleTimes() {
+        var clock = ClockEstimator()
+        for _ in 0..<5 { clock.add(hubSent: 0, cameraReceived: 1, cameraSent: 1, hubReceived: 2) }
+        for (received, sent) in [(Int64.min, Int64.max), (.max, .min), (.min, .min), (.max, .max)] {
+            clock.add(hubSent: 0, cameraReceived: received, cameraSent: sent, hubReceived: 2)
+        }
+        #expect(clock.offsetNs == 0)
+        #expect(clock.hubTime(forCameraTime: .min) == nil && clock.hubTime(forCameraTime: .max) == nil)
+        #expect(clock.hubTime(forCameraTime: 5) == 5)
+    }
+
     /// Measured with two phones: replies up to 15 s late moved the clocks apart by many seconds.
     @Test func crowdedNetworkDoesNotMoveAKnownClock() throws {
         var clock = ClockEstimator()
@@ -267,6 +278,12 @@ private func ring(seconds: Int64, frames count: Int) -> FrameRing {
         #expect(meter.fps(now: 80) == 3)
         #expect(meter.fps(now: 5 * second) == 0)
     }
+
+    @Test func survivesAnyIndex() {
+        var meter = StreamMeter()
+        for index in [0, UInt64.max, UInt64.max, 0, UInt64.max] { meter.add(index: index, hubNs: 0, arrivalNs: 0) }
+        #expect(meter.dropped == 1_000_000_000)
+    }
 }
 
 @Suite struct TrackTests {
@@ -288,6 +305,28 @@ private func ring(seconds: Int64, frames count: Int) -> FrameRing {
             .map { track.frameIndex(at: $0, alignment: alignment) }
         #expect(shown.count == 10 - abs(alignment.frameOffset))
         #expect(zip(shown, shown.dropFirst()).allSatisfy { $1 == $0 + 1 })
+    }
+
+    @Test func survivesAnyOffset() {
+        for alignment in [CameraAlignment(frameOffset: .max, msOffset: 1e300), CameraAlignment(frameOffset: .min, msOffset: -1e300)] {
+            #expect((0..<10).contains(track.frameIndex(at: 0, alignment: alignment)))
+            _ = track.span(alignment: alignment)
+            _ = track.time(steppingFrom: 0, by: 1, alignment: alignment)
+        }
+    }
+
+    /// Times in milliseconds, in a take from -4 to 2 s.
+    @Test func rangeCoversEveryCamera() {
+        func range(_ spans: ClosedRange<Int64>...) -> ClosedRange<Int64> { CameraTrack.range(of: spans, window: -4000...2000) }
+        // Whole cameras: the video before the window that only one of them has is left out.
+        #expect(range(-4300 ... 1990, -4100 ... 2000) == -4100 ... 2000)
+        #expect(range(-4300 ... 1990) == -4300 ... 1990)
+        // One left early, one came late, and they never filmed together.
+        #expect(range(-4300 ... 1990, -4100 ... -2000) == -4100 ... 1990)
+        #expect(range(-4300 ... 1990, 500 ... 2000) == -4000 ... 2000)
+        #expect(range(-4300 ... -2000, 500 ... 2000) == -4000 ... 2000)
+        #expect(range(5000 ... 6000, 7000 ... 8000) == 5000 ... 8000)
+        #expect(range() == 0...0)
     }
 
     @Test func hugeOffsetLeavesOneMoment() {

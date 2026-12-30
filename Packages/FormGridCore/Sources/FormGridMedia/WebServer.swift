@@ -220,8 +220,8 @@ public final class WebServer: @unchecked Sendable {
 
     private func report(_ hosts: [String]) {
         guard let port = listener?.port, port != .any, let authority else { return }
-        // The first address is the one other devices most likely reach.
-        guard let url = URL(string: "https://\(hosts.first ?? "localhost"):\(port.rawValue)/") else { return }
+        // The first address is the one other devices most likely reach, but the certificate covers only local ones.
+        guard let url = URL(string: "https://\(hosts.first(where: LocalScope.contains) ?? hosts.first ?? "localhost"):\(port.rawValue)/") else { return }
         let invitation = URL(string: "#\(code.formatted)", relativeTo: url)?.absoluteURL ?? url
         onState(.running(Address(page: url, invitation: invitation, certificate: publicCertificate, fingerprint: authority.fingerprint)))
     }
