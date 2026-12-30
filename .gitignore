@@ -28,5 +28,5 @@ Shots/
 /local-docs/
 
 # Personal settings
-.claude/settings.local.json
+.claude/
 CLAUDE.local.md
