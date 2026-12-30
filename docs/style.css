@@ -41,6 +41,7 @@ output{font-variant-numeric:tabular-nums}
 .tile b{position:absolute;right:12px;top:4px;font-size:clamp(17px,2vw,26px)}
 .analysis figcaption{display:flex;align-items:center;gap:12px;margin-top:14px}#frame-out{min-width:5.2em;text-align:right;font-size:15px}
 
+.shots>div{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:32px}.shots img{display:block;width:100%;height:auto}.shots figcaption{margin-top:12px;font-weight:600}
 .private{background:var(--wall);color:#fff;display:grid;grid-template-columns:1fr 1fr;gap:20px 56px;align-items:center}
 .support{background:var(--floor);display:grid;grid-template-columns:minmax(0,320px) minmax(0,1fr);gap:clamp(28px,6vw,88px);align-items:center}
 .mug{width:100%}.support p{font-size:19px;margin:14px 0 24px}
@@ -51,7 +52,7 @@ details{border-bottom:1px solid #c9d8da}summary{cursor:pointer;font-weight:700;f
 footer{background:var(--ink);color:#c3d3d6;padding:30px max(var(--gut),calc(50vw - 600px));font-size:14px;display:grid;gap:8px}footer p{max-width:none}
 
 @media(max-width:900px){nav{display:none}.kofi{margin-left:auto}
-.pitch,.how ol,.analysis,.private,.questions{grid-template-columns:minmax(0,1fr)}.how ol{gap:26px}.tripod{display:none}
+.pitch,.how ol,.analysis,.shots>div,.private,.questions{grid-template-columns:minmax(0,1fr)}.how ol{gap:26px}.tripod{display:none}
 .screen{width:86%;margin-left:0}}
 @media(max-width:560px){.kofi span{display:none}.screen{width:100%}.tile>span{font-size:13px;left:6px;top:3px}
 .scene{background:linear-gradient(transparent 68%,var(--deep) 68%,var(--deep) 69.5%,var(--floor) 69.5%)}

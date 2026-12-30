@@ -6,6 +6,22 @@ with a delay, saves takes and helps to analyze them.
 Status: stages 1 and 2 of the requirements are done. Tested with five synthetic cameras and one real iPhone.
 Stage 3 (240 fps on iPhone, automatic anchor search) has not been started.
 
+## Screenshots
+
+**Mac.** `Live View` shows every camera with the delay, `Record Analysis` measures a take frame by frame, `Setup` tells whether the cameras are ready:
+
+![Live View: three cameras show a squat from the side, the front and the back](docs/assets/mac-live.webp)
+
+![Record Analysis: the knee angle and guide lines on one frame from three cameras](docs/assets/mac-analysis.webp)
+
+![Setup: three of three cameras are ready](docs/assets/mac-setup.webp)
+
+**iPhone app** before pairing (left) and **the camera page in a browser** while it films (right):
+
+<img src="docs/assets/iphone.webp" width="280" alt="iPhone app: point the camera at the QR code on your Mac, or type the code"> <img src="docs/assets/browser.webp" width="280" alt="Camera page in a browser: connected, with picture size, frame rate and speed">
+
+The athlete in the pictures is drawn.
+
 ## Install
 
 The Mac app needs macOS 14 or later. Download the installer from

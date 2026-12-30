@@ -1,5 +1,5 @@
-// Fill these in at release. An empty link shows "Coming soon".
-const LINKS = { mac: '', ios: '' };
+// An empty link shows "Coming soon".
+const LINKS = { mac: 'https://github.com/andriitishchenko/FormGridViewer/releases/latest', ios: '' };
 
 for (const a of document.querySelectorAll('[data-link]')) {
   const url = LINKS[a.dataset.link];
