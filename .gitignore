@@ -17,6 +17,7 @@ xcuserdata/
 .env
 .env.*
 !.env.example
+fastlane/report.xml
 Local.xcconfig
 
 # Recorded shots and session logs

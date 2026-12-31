@@ -204,3 +204,26 @@ This uploads the app and the installer to Apple:
 ```bash
 Tools/notarize-mac.sh
 ```
+
+## Release of the iPhone app
+
+[fastlane](https://fastlane.tools) builds the app and uploads it to App Store Connect. Copy `fastlane/.env.example` to `fastlane/.env`, fill it in
+and put `AuthKey_<Key ID>.p8` next to it: git ignores both. Every upload needs a higher build number.
+
+Build and sign `build/ios-release/FormGridCamera.ipa`. Nothing is uploaded:
+
+```bash
+fastlane ios build build_number:1
+```
+
+Build and upload it, without sending it for review:
+
+```bash
+fastlane ios app_store build_number:1
+```
+
+Send an uploaded build for review:
+
+```bash
+fastlane ios submit build_number:1 release_notes:"What changed"
+```

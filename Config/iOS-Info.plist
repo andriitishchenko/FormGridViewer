@@ -2,6 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 	<key>CFBundleDisplayName</key><string>FormGrid</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.sports</string>
+	<!-- Only the TLS and the hashes of the system: exempt, no export documents. -->
+	<key>ITSAppUsesNonExemptEncryption</key><false/>
 	<key>NSCameraUsageDescription</key><string>The camera films your form, sends the video to your Mac and reads the QR code that connects them.</string>
 	<key>NSLocalNetworkUsageDescription</key><string>Video is sent to your Mac over the local network.</string>
 	<key>NSBonjourServices</key><array><string>_formgrid._tcp</string></array>
