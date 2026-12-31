@@ -41,7 +41,7 @@ public final class CameraLink: @unchecked Sendable {
         self.onCommand = onCommand
     }
 
-    /// Pass `endpoint` to skip the search on the local network.
+    /// Pass `endpoint` to skip the search.
     public func start(code: PairingCode, endpoint: NWEndpoint? = nil) {
         queue.async { [self] in
             stopOnQueue()
@@ -102,20 +102,22 @@ public final class CameraLink: @unchecked Sendable {
         guard code != nil else { return }
         if let fixedEndpoint { return connect(to: fixedEndpoint) }
         onState(.searching)
-        let browser = NWBrowser(for: .bonjour(type: PairingCode.serviceType, domain: nil), using: .tcp)
+        let parameters = NWParameters.tcp
+        parameters.includePeerToPeer = true
+        let browser = NWBrowser(for: .bonjour(type: PairingCode.serviceType, domain: nil), using: parameters)
         browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
-            guard let self, let browser, self.browser === browser, !results.isEmpty else { return }
+            guard let self, let browser, self.browser === browser, link == nil, !results.isEmpty else { return }
             if choose(from: results) { return }
             // Every Mac found so far has refused. Another one may still show up; if not, try them again.
             queue.asyncAfter(deadline: .now() + 1) { [weak self, weak browser] in
-                guard let self, let browser, self.browser === browser else { return }
+                guard let self, let browser, self.browser === browser, link == nil else { return }
                 picker.forgetRefusals()
                 _ = choose(from: browser.browseResults)
             }
         }
         browser.stateUpdateHandler = { [weak self, weak browser] state in
             // A late report of a search that is already over must not start a second connection.
-            guard let self, let browser, self.browser === browser else { return }
+            guard let self, let browser, self.browser === browser, link == nil else { return }
             if case .failed = state { scheduleRetry() }
         }
         self.browser = browser
@@ -124,21 +126,36 @@ public final class CameraLink: @unchecked Sendable {
 
     private func choose(from results: Set<NWBrowser.Result>) -> Bool {
         guard let endpoint = picker.pick(from: results.map(\.endpoint)) else { return false }
-        browser?.cancel()
-        browser = nil
-        connect(to: endpoint)
+        // The system often takes Wi-Fi although a cable is plugged in.
+        let cable = results.first { $0.endpoint == endpoint }?.interfaces.first { $0.type == .wiredEthernet }
+        // The search goes on until the connection is ready: without it a direct Wi-Fi connection hangs more often.
+        connect(to: endpoint, cable: picker.triesCable(to: endpoint) ? cable : nil)
         return true
     }
 
-    private func connect(to endpoint: NWEndpoint) {
+    private func connect(to endpoint: NWEndpoint, cable: NWInterface? = nil) {
         guard let code else { return }
-        let hubName = if case .service(let name, _, _, _) = endpoint { name } else { "\(endpoint)" }
+        let hubName: String, route: NWEndpoint
+        if case .service(let name, let type, let domain, let interface) = endpoint {
+            (hubName, route) = (name, .service(name: name, type: type, domain: domain, interface: cable ?? interface))
+        } else {
+            (hubName, route) = ("\(endpoint)", endpoint)
+        }
         onState(.connecting(hubName))
         lastHeard = .now()
-        let connection = NWConnection(to: endpoint, using: code.makeParameters())
+        let connection = NWConnection(to: route, using: code.makeParameters())
+        if cable != nil {
+            // The cable was pulled out: no need to wait for the watchdog.
+            connection.viabilityUpdateHandler = { [weak self, weak connection] isViable in
+                guard let self, let connection, !isViable, link?.connection === connection else { return }
+                link?.close()
+            }
+        }
         link = MessageConnection(connection, queue: queue) { [weak self] in
             guard let self else { return }
             isReady = true
+            browser?.cancel()
+            browser = nil
             picker.accept(endpoint)
             sentFormat = nil
             needsKeyframe = true
@@ -149,7 +166,7 @@ public final class CameraLink: @unchecked Sendable {
         } onClose: { [weak self] _ in
             guard let self else { return }
             link = nil
-            if !isReady { picker.refuse(endpoint) }
+            if !isReady { picker.refuse(endpoint, byCable: cable != nil) }
             isReady = false
             watchdog?.cancel()
             if self.code != nil { scheduleRetry() }
@@ -158,12 +175,13 @@ public final class CameraLink: @unchecked Sendable {
     }
 
     /// The Mac pings every second. Silence means the Wi-Fi is gone even if TCP has not noticed.
+    /// A new connection is ready within two seconds or hangs, and then another attempt helps.
     private func startWatchdog() {
         watchdog?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 1, repeating: 1)
         timer.setEventHandler { [weak self] in
-            guard let self, lastHeard + 6 < .now() else { return }
+            guard let self, lastHeard + (isReady ? 6 : 3) < .now() else { return }
             link?.close()
         }
         timer.resume()

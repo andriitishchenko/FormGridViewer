@@ -125,7 +125,7 @@ struct CameraView: View {
     private var stateText: String {
         switch model.state {
         case .idle: "Not connected"
-        case .searching: "Looking for a Mac on this network…"
+        case .searching: "Looking for a Mac…"
         case .connecting(let name): "Connecting to \(name)… If it takes long, check the code"
         case .connected(let name): "Connected to \(name)"
         case .rejected(let reason): reason

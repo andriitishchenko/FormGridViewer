@@ -54,6 +54,8 @@ public struct PairingCode: Equatable, Sendable {
         tcp.connectionTimeout = 5
         let parameters = NWParameters(tls: tls, tcp: tcp)
         parameters.serviceClass = .interactiveVideo
+        // Lets a nearby iPhone connect directly over Wi-Fi when it shares no network with the Mac.
+        parameters.includePeerToPeer = true
         return parameters
     }
 }

@@ -363,6 +363,21 @@ private func ring(seconds: Int64, frames count: Int) -> FrameRing {
         picker.forgetRefusals()
         #expect(picker.pick(from: ["a", "b"]) == "a")
     }
+
+    @Test func triesTheSameMacWithoutTheCableBeforeAnotherOne() {
+        var picker = HubPicker<String>()
+        #expect(picker.triesCable(to: "a"))
+        picker.refuse("a", byCable: true)
+        #expect(picker.pick(from: ["a", "b"]) == "a")
+        #expect(!picker.triesCable(to: "a"))
+        #expect(picker.triesCable(to: "b"))
+        // The next connection may use the cable again.
+        picker.accept("a")
+        #expect(picker.triesCable(to: "a"))
+        // A cable that was pulled out does not make the phone forget its Mac.
+        picker.refuse("a", byCable: true)
+        #expect(picker.pick(from: ["b", "a"]) == "a")
+    }
 }
 
 @Suite struct OverlayTests {

@@ -3,6 +3,8 @@
 public struct HubPicker<Endpoint: Hashable & Sendable>: Sendable {
     private var accepted: Endpoint?
     private var refused: Set<Endpoint> = []
+    /// Macs that did not answer over the cable. They are tried without it before they count as refused.
+    private var cableRefused: Set<Endpoint> = []
 
     public init() {}
 
@@ -12,16 +14,25 @@ public struct HubPicker<Endpoint: Hashable & Sendable>: Sendable {
         return found.first { !refused.contains($0) }
     }
 
+    public func triesCable(to endpoint: Endpoint) -> Bool { !cableRefused.contains(endpoint) }
+
     public mutating func accept(_ endpoint: Endpoint) {
         accepted = endpoint
-        refused = []
+        forgetRefusals()
     }
 
-    public mutating func refuse(_ endpoint: Endpoint) {
+    public mutating func refuse(_ endpoint: Endpoint, byCable: Bool = false) {
+        if byCable {
+            cableRefused.insert(endpoint)
+            return
+        }
         if accepted == endpoint { accepted = nil }
         refused.insert(endpoint)
     }
 
     /// Starts another round: the right Mac may have been busy or restarting.
-    public mutating func forgetRefusals() { refused = [] }
+    public mutating func forgetRefusals() {
+        refused = []
+        cableRefused = []
+    }
 }

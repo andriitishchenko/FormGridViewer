@@ -49,7 +49,7 @@ struct AddCameraView: View {
             QRImage(image: model.codeImage, size: 200)
             VStack(alignment: .leading, spacing: 10) {
                 Text("Scan with the FormGrid app on iPhone").font(.headline)
-                Text("iPhone and Mac must be on the same network.").foregroundStyle(.secondary)
+                Text("Connect the iPhone to the Mac by cable, or use the same network, or keep them close to each other with Wi-Fi on.").foregroundStyle(.secondary)
                 Text("Or type the code").foregroundStyle(.secondary)
                 Text(model.code.formatted).font(.title2.monospaced().bold()).textSelection(.enabled)
             }

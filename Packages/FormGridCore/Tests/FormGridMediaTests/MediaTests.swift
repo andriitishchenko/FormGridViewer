@@ -434,6 +434,21 @@ private func encoded(width: Int, height: Int, fps: Double, from startMs: Int64, 
     #expect(encoder.isBroken)
 }
 
+/// A connection that hangs must not hold the camera: the next attempt often works at once.
+@Test func givesUpSoonOnAMacThatDoesNotAnswer() async throws {
+    final class Accepted: @unchecked Sendable { var connections: [NWConnection] = [] }
+    let accepted = Accepted(), queue = DispatchQueue(label: "silent")
+    let silent = try NWListener(using: .tcp)
+    silent.newConnectionHandler = { accepted.connections.append($0); $0.start(queue: queue) }
+    silent.start(queue: queue)
+    defer { silent.cancel() }
+    #expect(await waitUntil { (silent.port?.rawValue ?? 0) != 0 })
+    let link = CameraLink(deviceID: "a", name: "A") { _ in } onCommand: { _ in }
+    link.start(code: .random(), endpoint: .hostPort(host: "127.0.0.1", port: silent.port!))
+    defer { link.stop() }
+    #expect(await waitUntil(5.5) { queue.sync { accepted.connections.count } >= 2 })
+}
+
 /// Not a check by itself: feeds a running Mac app with five 1080p60 cameras, to watch its load.
 /// FORMGRID_LOAD_CODE=<code from the app> FORMGRID_LOAD_SECONDS=45 FORMGRID_LOAD_CAMERAS=5 swift test --filter loadRunningApp
 @Test(.enabled(if: ProcessInfo.processInfo.environment["FORMGRID_LOAD_CODE"] != nil))

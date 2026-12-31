@@ -44,8 +44,9 @@ after you agree, and opens it only if it is signed by the developer of the app y
 
 1. Start the app on the Mac. At the top of the window is the mode switch: `Setup`, `Live View`, `Record Analysis`
    (⌘1, ⌘2, ⌘3). In `Setup` press `Add Camera…` to open a window with a QR code.
-2. On an iPhone in the same network open the app, allow the camera, point it at the QR code
+2. On an iPhone connected to the Mac by cable, in the same network, or close to the Mac with Wi-Fi on for both, open the app, allow the camera, point it at the QR code
    and allow the local network. This is needed only once; the code can also be typed by hand.
+   With a cable plugged in, the iPhone connects over it first.
 3. `Live View` is the delayed picture: pause, replay, camera choice and guide lines (`Grid lines`).
    Only cameras that send video are visible. One that disconnects disappears once its last seconds have been shown;
    during pause and replay it stays, so that it can be watched to the end.
@@ -67,7 +68,7 @@ Files are still called `cam_1.mov`, `cam_2.mov`. An offline camera can be remove
 change saved takes, and the phone takes a free place again the next time it connects.
 
 **Camera in a browser.** In `Add Camera…` open the `Browser` tab, press `Allow Browser Cameras` the first time,
-scan the QR code with the phone and allow the camera.
+scan the QR code with the phone and allow the camera. This needs a common network.
 From there the page does everything itself: it connects, reconnects and reopens the camera if the system took it away.
 The code is already in the QR code; if you open the address by hand, the page asks for it. To stop the browser from warning about the certificate,
 open `Stop the certificate warning` at the bottom of the page once and follow the steps. Only on your own phones.
